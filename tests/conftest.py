@@ -1,0 +1,17 @@
+from __future__ import annotations
+
+import pytest
+
+from app import db
+
+
+@pytest.fixture(autouse=True)
+def disable_model_process(monkeypatch):
+    monkeypatch.setenv("JAI_TTS_DISABLE_MODEL_PROCESS", "1")
+
+
+@pytest.fixture
+def isolated_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    db.init_db(run_legacy_migration=False)
+    return tmp_path

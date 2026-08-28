@@ -1,0 +1,51 @@
+import math
+import struct
+from pathlib import Path
+
+from app.audio import assemble, fit_to_duration, normalize_reference, wav_duration_ms, write_pcm_wav
+from app.config import SAMPLE_RATE
+
+
+def tone(duration_ms: int, frequency: int = 440) -> bytes:
+    frames = int(SAMPLE_RATE * duration_ms / 1000)
+    return b"".join(struct.pack("<h", int(5000 * math.sin(2 * math.pi * frequency * i / SAMPLE_RATE))) for i in range(frames))
+
+
+def test_write_and_fit_audio(tmp_path):
+    source, output = tmp_path / "raw.wav", tmp_path / "fit.wav"
+    assert 990 <= write_pcm_wav(source, tone(1000)) <= 1010
+    final_ms, speed, overflow = fit_to_duration(source, output, 800)
+    assert 1.20 < speed < 1.30
+    assert 780 <= final_ms <= 820
+    assert not overflow
+
+
+def test_caps_speed_and_reports_overflow(tmp_path):
+    source, output = tmp_path / "raw.wav", tmp_path / "fit.wav"
+    write_pcm_wav(source, tone(2000))
+    final_ms, speed, overflow = fit_to_duration(source, output, 800)
+    assert speed == 1.35
+    assert final_ms > 800
+    assert overflow
+
+
+def test_assemble_timeline_and_mp3(tmp_path):
+    first, second = tmp_path / "one.wav", tmp_path / "two.wav"
+    write_pcm_wav(first, tone(500))
+    write_pcm_wav(second, tone(500, 660))
+    cues = [
+        {"status": "completed", "audio_path": str(first), "start_ms": 0},
+        {"status": "completed", "audio_path": str(second), "start_ms": 1000},
+    ]
+    wav, mp3, duration = assemble(tmp_path, cues)
+    assert wav.is_file() and mp3.is_file()
+    assert 1450 <= duration <= 1550
+
+
+def test_normalize_reference_and_hash(tmp_path):
+    source, output = tmp_path / "source.wav", tmp_path / "reference.wav"
+    write_pcm_wav(source, tone(6000))
+    duration, digest, warnings = normalize_reference(source, output)
+    assert 5900 <= duration <= 6100
+    assert len(digest) == 64
+    assert warnings == []
