@@ -7,6 +7,7 @@ from pathlib import Path
 from app.core.config import GENERATION_DURATION_MULTIPLIERS
 from app.services.audio import has_active_audio_tail, wav_duration_ms
 from app.services.inference import InferenceService
+from app.services.speech_generation import needs_mixed_script_duration_retry
 
 
 def parse_args() -> argparse.Namespace:
@@ -29,7 +30,12 @@ def main() -> None:
     try:
         possible_truncation = False
         used_multiplier = GENERATION_DURATION_MULTIPLIERS[0]
-        for used_multiplier in GENERATION_DURATION_MULTIPLIERS:
+        duration_multipliers = (
+            GENERATION_DURATION_MULTIPLIERS
+            if needs_mixed_script_duration_retry(args.reference_text, args.text)
+            else GENERATION_DURATION_MULTIPLIERS[:1]
+        )
+        for used_multiplier in duration_multipliers:
             service.generate(
                 text=args.text,
                 reference_audio=str(args.reference.resolve()),
@@ -40,7 +46,7 @@ def main() -> None:
                 seed=args.seed,
                 duration_multiplier=used_multiplier,
             )
-            possible_truncation = has_active_audio_tail(args.output)
+            possible_truncation = len(duration_multipliers) > 1 and has_active_audio_tail(args.output)
             if not possible_truncation:
                 break
         print(

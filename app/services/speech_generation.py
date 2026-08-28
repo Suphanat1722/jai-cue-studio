@@ -9,6 +9,18 @@ def count_spoken_characters(text: str) -> int:
     return max(1, sum(not character.isspace() for character in text))
 
 
+def legacy_byte_timing_ratio(reference_text: str, generated_text: str) -> float:
+    """Compare the old UTF-8 byte estimate with the Unicode character estimate."""
+    byte_ratio = len(generated_text.encode("utf-8")) / max(1, len(reference_text.encode("utf-8")))
+    character_ratio = count_spoken_characters(generated_text) / count_spoken_characters(reference_text)
+    return byte_ratio / character_ratio
+
+
+def needs_mixed_script_duration_retry(reference_text: str, generated_text: str) -> bool:
+    """Identify text the former byte-based formula would under-allocate by at least 10%."""
+    return legacy_byte_timing_ratio(reference_text, generated_text) < 0.90
+
+
 def estimate_total_duration_seconds(
     reference_duration_seconds: float,
     reference_text: str,

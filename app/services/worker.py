@@ -18,6 +18,7 @@ from ..core.config import (
 from ..repositories import database as db
 from .audio import AudioError, assemble, fit_to_duration, has_active_audio_tail, wav_duration_ms, write_report
 from .inference import inference_service, read_model_status
+from .speech_generation import needs_mixed_script_duration_retry
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,12 @@ class JobWorker:
                 shutil.copy2(cached["path"], raw_path)
                 original_ms = int(cached["duration_ms"])
             else:
-                for duration_multiplier in GENERATION_DURATION_MULTIPLIERS:
+                duration_multipliers = (
+                    GENERATION_DURATION_MULTIPLIERS
+                    if needs_mixed_script_duration_retry(profile["transcript"], cue["text"])
+                    else GENERATION_DURATION_MULTIPLIERS[:1]
+                )
+                for duration_multiplier in duration_multipliers:
                     self.inference.generate(
                         text=cue["text"],
                         reference_audio=profile["audio_path"],
@@ -146,7 +152,7 @@ class JobWorker:
                         seed=cue["seed"],
                         duration_multiplier=duration_multiplier,
                     )
-                    possible_truncation = has_active_audio_tail(raw_path)
+                    possible_truncation = len(duration_multipliers) > 1 and has_active_audio_tail(raw_path)
                     if not possible_truncation:
                         break
                 original_ms = wav_duration_ms(raw_path)

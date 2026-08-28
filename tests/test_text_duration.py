@@ -1,4 +1,9 @@
-from app.services.speech_generation import count_spoken_characters, estimate_total_duration_seconds
+from app.services.speech_generation import (
+    count_spoken_characters,
+    estimate_total_duration_seconds,
+    legacy_byte_timing_ratio,
+    needs_mixed_script_duration_retry,
+)
 
 
 def test_unicode_units_do_not_penalize_english_inside_thai_text():
@@ -16,6 +21,9 @@ def test_unicode_units_do_not_penalize_english_inside_thai_text():
     )
     assert count_spoken_characters(generated) == len(generated.replace(" ", ""))
     assert generated_seconds > legacy_byte_seconds * 1.25
+    assert legacy_byte_timing_ratio(reference, generated) < 0.90
+    assert needs_mixed_script_duration_retry(reference, generated)
+    assert not needs_mixed_script_duration_retry(reference, "นี่คือข้อความภาษาไทยตามปกติ")
 
 
 def test_duration_estimator_validates_speed_and_multiplier():
