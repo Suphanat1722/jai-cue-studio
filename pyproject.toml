@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jaicue-studio"
-version = "0.2.3"
+version = "0.3.0"
 description = "Local-first Thai SRT dubbing with JaiTTS-F5TTS voice cloning"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

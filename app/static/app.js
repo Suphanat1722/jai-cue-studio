@@ -127,10 +127,23 @@ async function loadJobs() {
     .slice(0, 8)
     .map(
       (j) =>
-        `<div class="job-row" data-id="${j.id}"><div><strong>${esc(j.filename)}</strong><br><small>${j.completed_cues || 0}/${j.total_cues || 0} cue</small></div><small>${esc(j.voice_profile_name || "ยังไม่เลือกเสียง")}</small><span class="badge">${labels[j.status] || j.status}</span></div>`,
+        `<div class="job-row" data-id="${j.id}"><div><strong>${esc(j.filename)}</strong><br><small>${j.completed_cues || 0}/${j.total_cues || 0} cue</small></div><small>${esc(j.voice_profile_name || "ยังไม่เลือกเสียง")}</small><span class="badge">${labels[j.status] || j.status}</span><button class="job-delete" data-delete-job="${j.id}" title="ลบโปรเจกต์">ลบ</button></div>`,
     )
     .join("");
-  $$(".job-row").forEach((x) => (x.onclick = () => openJob(x.dataset.id)));
+  $$(".job-row").forEach(
+    (x) =>
+      (x.onclick = (event) => {
+        if (event.target.closest(".job-delete")) return;
+        openJob(x.dataset.id);
+      }),
+  );
+  $$(".job-delete").forEach(
+    (button) =>
+      (button.onclick = (event) => {
+        event.stopPropagation();
+        deleteJob(button.dataset.deleteJob);
+      }),
+  );
 }
 async function loadProfiles() {
   profiles = await api("/api/voice-profiles");
@@ -200,6 +213,7 @@ function toggleProfileForm(show) {
   $("#profile-form").classList.toggle("hidden", !show);
 }
 async function openJob(id) {
+  resetCuePlayer();
   currentJob = await api(`/api/jobs/${id}`);
   if (["completed", "completed_with_warnings"].includes(currentJob.status))
     showOutput();
@@ -264,13 +278,37 @@ function renderJob() {
     "hidden",
     ["completed", "completed_with_warnings", "cancelled"].includes(j.status),
   );
+  $("#delete-job").classList.toggle(
+    "hidden",
+    ["queued", "running", "retrying", "waiting_model"].includes(j.status),
+  );
   $("#cue-table").innerHTML = (j.cues || [])
     .map(
       (c) =>
-        `<tr><td>${c.source_index}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.warnings.length ? `<br><small class="muted">${c.warnings.join(" · ")}</small>` : ""}</td><td><span class="cue-status ${c.status}">${labels[c.status] || c.status}</span>${["failed", "completed"].includes(c.status) ? ` <button class="retry" data-cue="${c.id}">${c.status === "completed" ? "สร้างใหม่" : "ลองใหม่"}</button>` : ""}</td></tr>`,
+        `<tr><td>${c.source_index}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.warnings.length ? `<br><small class="muted">${c.warnings.join(" · ")}</small>` : ""}</td><td><div class="cue-actions"><span class="cue-status ${c.status}">${labels[c.status] || c.status}</span>${c.status === "completed" ? ` <button class="play-cue" data-cue="${c.id}">ฟัง</button>` : ""}${["failed", "completed"].includes(c.status) ? ` <button class="retry" data-cue="${c.id}">${c.status === "completed" ? "สร้างใหม่" : "ลองใหม่"}</button>` : ""}</div></td></tr>`,
     )
     .join("");
   $$(".retry").forEach((b) => (b.onclick = () => retryCue(b.dataset.cue)));
+  $$(".play-cue").forEach((b) => (b.onclick = () => playCue(b.dataset.cue)));
+}
+function resetCuePlayer() {
+  const audio = $("#cue-audio");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  $("#cue-player").classList.add("hidden");
+  $("#cue-player-label").textContent = "—";
+}
+function playCue(cueId) {
+  const cue = (currentJob.cues || []).find(
+    (item) => String(item.id) === String(cueId),
+  );
+  if (!cue) return;
+  const audio = $("#cue-audio");
+  audio.src = `/api/jobs/${currentJob.id}/cues/${cueId}/audio`;
+  $("#cue-player-label").textContent = `Cue ${cue.source_index} · ${cue.text}`;
+  $("#cue-player").classList.remove("hidden");
+  audio.play().catch(() => notice("กดปุ่มเล่นในตัวเล่นเสียงอีกครั้ง", true));
 }
 function startPolling() {
   clearInterval(pollTimer);
@@ -324,6 +362,29 @@ async function retryCue(id) {
     notice(e.message, true);
   }
 }
+async function deleteJob(id) {
+  if (!id) return;
+  if (
+    !confirm(
+      "ลบโปรเจกต์นี้พร้อม SRT เสียงราย cue และไฟล์ผลลัพธ์ทั้งหมดหรือไม่?",
+    )
+  )
+    return;
+  try {
+    await api(`/api/jobs/${id}`, { method: "DELETE" });
+    if (currentJob && currentJob.id === id) {
+      clearInterval(pollTimer);
+      resetCuePlayer();
+      currentJob = null;
+      $("#srt-file").value = "";
+      go(1);
+    }
+    await loadJobs();
+    notice("ลบโปรเจกต์เรียบร้อยแล้ว");
+  } catch (e) {
+    notice(e.message, true);
+  }
+}
 async function loadSettings() {
   const s = await api("/api/settings/local");
   $("#setting-nfe").value = s.nfe_step;
@@ -368,7 +429,10 @@ $("#start").onclick = startJob;
 $("#pause").onclick = () => action("pause");
 $("#resume").onclick = () => action("resume");
 $("#cancel").onclick = () => action("cancel");
+$("#delete-job").onclick = () => deleteJob(currentJob && currentJob.id);
+$("#delete-output-job").onclick = () => deleteJob(currentJob && currentJob.id);
 $("#new-job").onclick = () => {
+  resetCuePlayer();
   currentJob = null;
   $("#srt-file").value = "";
   go(1);

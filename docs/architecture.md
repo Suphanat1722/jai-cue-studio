@@ -23,6 +23,8 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 
 `data/` เป็น runtime state และไม่อยู่ใน Git งานแต่ละงานมี UUID directory ของตัวเอง ส่วน `audio_cache` ใน SQLite เป็นดัชนีไปยัง WAV ที่สร้างแล้ว การ resume จึงต้องรักษาทั้งฐานข้อมูลและ `data/cache` ไว้คู่กัน
 
+ไฟล์เสียงราย cue ถูกเสิร์ฟจาก path ที่ตรวจว่าต้องอยู่ใต้ UUID directory ของงานนั้นเท่านั้น การลบงานจะ stage directory ก่อนลบแถวฐานข้อมูลและลบไฟล์จริง ส่วน cache กลางไม่ถูกลบเพราะอาจใช้ร่วมกับงานอื่นที่มี input และ inference configuration ตรงกันทุกค่า
+
 ## Model boundary
 
 JaiTTS weights ไม่รวมอยู่ใน repository ระบบค้นหา `model.pt` และ `vocab.txt` จาก `models/JaiTTS-F5TTS` หรือรูปแบบ Hugging Face cache ที่วางใน workspace เท่านั้น ส่วน Vocos ถูก cache แยกใน `data/hf-cache`

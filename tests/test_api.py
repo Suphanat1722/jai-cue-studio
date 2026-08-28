@@ -91,3 +91,51 @@ def test_rejects_bad_reference_and_nfe(isolated_db, monkeypatch, tmp_path):
             json={"voice_profile_id": profile["id"], "nfe_step": 24, "speed": 1},
         )
         assert response.status_code == 422
+
+
+def test_cue_audio_is_isolated_and_project_can_be_deleted(isolated_db, monkeypatch, tmp_path):
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    monkeypatch.setattr("app.api.jobs.JOBS_DIR", jobs)
+    raw = b"1\n00:00:00,000 --> 00:00:01,000\nTest"
+
+    with TestClient(app) as client:
+        first = client.post("/api/jobs", files={"file": ("first.srt", raw)}).json()
+        second = client.post("/api/jobs", files={"file": ("second.srt", raw)}).json()
+        first_audio = wav_bytes(500)
+        second_audio = wav_bytes(700)
+
+        for job, audio in ((first, first_audio), (second, second_audio)):
+            cue_dir = jobs / job["id"] / "cues"
+            cue_dir.mkdir()
+            cue_path = cue_dir / "00001.wav"
+            cue_path.write_bytes(audio)
+            db.update_job(job["id"], status="paused")
+            db.update_cue(
+                job["cues"][0]["id"],
+                status="completed",
+                audio_path=str(cue_path),
+                original_duration_ms=500,
+                final_duration_ms=500,
+                speed_factor=1.0,
+            )
+
+        first_url = f"/api/jobs/{first['id']}/cues/{first['cues'][0]['id']}/audio"
+        second_url = f"/api/jobs/{second['id']}/cues/{second['cues'][0]['id']}/audio"
+        assert client.get(first_url).content == first_audio
+        assert client.get(second_url).content == second_audio
+
+        outside_audio = tmp_path / "outside.wav"
+        outside_audio.write_bytes(wav_bytes(900))
+        db.update_cue(second["cues"][0]["id"], audio_path=str(outside_audio))
+        assert client.get(second_url).status_code == 400
+        db.update_cue(second["cues"][0]["id"], audio_path=str(jobs / second["id"] / "cues" / "00001.wav"))
+
+        db.update_job(first["id"], status="running")
+        assert client.delete(f"/api/jobs/{first['id']}").status_code == 409
+        db.update_job(first["id"], status="paused")
+        assert client.delete(f"/api/jobs/{first['id']}").status_code == 204
+        assert db.get_job(first["id"]) is None
+        assert not (jobs / first["id"]).exists()
+        assert (jobs / second["id"]).is_dir()
+        assert client.get(second_url).content == second_audio

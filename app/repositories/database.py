@@ -301,6 +301,11 @@ def list_jobs() -> list[dict]:
         return result
 
 
+def delete_job(job_id: str) -> bool:
+    with connect() as conn:
+        return bool(conn.execute("DELETE FROM jobs WHERE id=?", (job_id,)).rowcount)
+
+
 def update_job(job_id: str, **fields) -> None:
     allowed = {
         "voice_profile_id",

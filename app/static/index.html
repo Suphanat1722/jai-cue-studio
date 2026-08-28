@@ -160,7 +160,16 @@
         <div class="actions">
           <button id="pause" class="button ghost">หยุดชั่วคราว</button
           ><button id="resume" class="button primary hidden">ทำต่อ</button
-          ><button id="cancel" class="button danger">ยกเลิก</button>
+          ><button id="cancel" class="button danger">ยกเลิก</button
+          ><button id="delete-job" class="button danger hidden">
+            ลบโปรเจกต์
+          </button>
+        </div>
+        <div id="cue-player" class="cue-player hidden">
+          <div>
+            <span>กำลังฟัง</span><strong id="cue-player-label">—</strong>
+          </div>
+          <audio id="cue-audio" controls preload="none"></audio>
         </div>
         <div class="cue-wrap">
           <table>
@@ -191,7 +200,10 @@
         </div>
         <div class="actions center">
           <a id="download-report" class="button ghost">รายงาน JSON</a
-          ><button id="new-job" class="button primary">สร้างงานใหม่</button>
+          ><button id="new-job" class="button primary">สร้างงานใหม่</button
+          ><button id="delete-output-job" class="button danger">
+            ลบโปรเจกต์
+          </button>
         </div>
       </section>
 

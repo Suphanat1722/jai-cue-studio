@@ -1,7 +1,8 @@
+import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from ..core.config import JOBS_DIR, MODEL_NAME, ffmpeg_path
@@ -44,6 +45,37 @@ def job_detail(job_id: str) -> dict:
     result = require_job(job_id)
     result["model_status"] = read_model_status()
     return result
+
+
+@router.delete("/{job_id}", status_code=204)
+def delete_job(job_id: str) -> Response:
+    job = require_job(job_id)
+    if job["status"] in {"queued", "running", "retrying", "waiting_model"}:
+        raise HTTPException(409, "กรุณาหยุดงานชั่วคราวก่อนลบโปรเจกต์")
+
+    jobs_root = JOBS_DIR.resolve()
+    job_dir = (JOBS_DIR / job_id).resolve()
+    if not job_dir.is_relative_to(jobs_root):
+        raise HTTPException(400, "เส้นทางโปรเจกต์ไม่ถูกต้อง")
+
+    staged_dir: Path | None = None
+    try:
+        if job_dir.is_dir():
+            staged_dir = jobs_root / f".deleting-{job_id}-{uuid.uuid4().hex}"
+            job_dir.rename(staged_dir)
+        if not database.delete_job(job_id):
+            raise RuntimeError("ไม่พบโปรเจกต์ในฐานข้อมูล")
+    except Exception as exc:
+        if staged_dir and staged_dir.exists() and not job_dir.exists():
+            staged_dir.rename(job_dir)
+        raise HTTPException(500, f"ลบโปรเจกต์ไม่สำเร็จ: {exc}") from exc
+
+    if staged_dir:
+        try:
+            shutil.rmtree(staged_dir)
+        except OSError as exc:
+            raise HTTPException(500, f"ลบข้อมูลโปรเจกต์แล้ว แต่ลบโฟลเดอร์ไม่สำเร็จ: {exc}") from exc
+    return Response(status_code=204)
 
 
 @router.post("/{job_id}/start")
@@ -136,6 +168,21 @@ def retry_cue(job_id: str, cue_id: int) -> dict:
             completed_at=None,
         )
     return require_job(job_id)
+
+
+@router.get("/{job_id}/cues/{cue_id}/audio")
+def cue_audio(job_id: str, cue_id: int) -> FileResponse:
+    job = require_job(job_id)
+    cue = next((cue for cue in job["cues"] if cue["id"] == cue_id), None)
+    if not cue or cue["status"] != "completed" or not cue.get("audio_path"):
+        raise HTTPException(404, "เสียงของ cue นี้ยังไม่พร้อม")
+    job_dir = (JOBS_DIR / job_id).resolve()
+    path = Path(cue["audio_path"]).resolve()
+    if not path.is_relative_to(job_dir):
+        raise HTTPException(400, "เส้นทางไฟล์เสียงไม่ถูกต้อง")
+    if not path.is_file():
+        raise HTTPException(404, "ไม่พบไฟล์เสียงของ cue")
+    return FileResponse(path, media_type="audio/wav")
 
 
 @router.get("/{job_id}/outputs/{format_name}")
