@@ -12,7 +12,7 @@ license = "MIT"
 authors = [{ name = "Suphanat Rueanthai" }]
 dependencies = [
   "alembic==1.16.5",
-  "charset-normalizer==3.4.3",
+  "charset-normalizer==3.5.1",
   "fastapi==0.116.1",
   "pydub==0.25.1",
   "python-multipart==0.0.20",
