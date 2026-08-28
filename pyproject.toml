@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 inference = [
-  "cached-path==1.8.0",
+  "cached-path==1.8.10",
   "f5-tts==1.1.22",
   "pythainlp==5.3.7",
 ]
