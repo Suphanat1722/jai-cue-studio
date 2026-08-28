@@ -114,7 +114,9 @@ def init_db(run_legacy_migration: bool = True) -> None:
             );
             CREATE TABLE IF NOT EXISTS settings (
                 id INTEGER PRIMARY KEY CHECK (id=1), nfe_step INTEGER NOT NULL DEFAULT 32,
-                inference_speed REAL NOT NULL DEFAULT 1.0, allow_cpu INTEGER NOT NULL DEFAULT 1
+                inference_speed REAL NOT NULL DEFAULT 1.0,
+                max_start_delay_ms INTEGER NOT NULL DEFAULT 1000,
+                allow_cpu INTEGER NOT NULL DEFAULT 1
             );
             INSERT OR IGNORE INTO settings(id) VALUES(1);
             CREATE TABLE IF NOT EXISTS audio_cache (
@@ -128,12 +130,14 @@ def init_db(run_legacy_migration: bool = True) -> None:
             "inference_speed REAL NOT NULL DEFAULT 1.0",
             "seed INTEGER NOT NULL DEFAULT 0",
             "engine TEXT NOT NULL DEFAULT 'jaitts'",
+            "max_start_delay_ms INTEGER NOT NULL DEFAULT 1000",
         ):
             _add_column(conn, "jobs", definition)
         _add_column(conn, "cues", "seed INTEGER NOT NULL DEFAULT 0")
         for definition in (
             "nfe_step INTEGER NOT NULL DEFAULT 32",
             "inference_speed REAL NOT NULL DEFAULT 1.0",
+            "max_start_delay_ms INTEGER NOT NULL DEFAULT 1000",
             "allow_cpu INTEGER NOT NULL DEFAULT 1",
         ):
             _add_column(conn, "settings", definition)
@@ -147,6 +151,7 @@ def init_db(run_legacy_migration: bool = True) -> None:
         migrate_gemini_jobs()
         cleanup_legacy_cache()
     reset_reference_leak_outputs()
+    reset_legacy_timeline_outputs()
 
 
 def migrate_gemini_jobs() -> list[dict]:
@@ -258,6 +263,48 @@ def reset_reference_leak_outputs() -> list[dict]:
     return details
 
 
+def reset_legacy_timeline_outputs() -> list[dict]:
+    """Reset fitted cue files created before natural-duration timeline scheduling."""
+    migration_name = "jaitts_natural_timeline_v4"
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM migrations WHERE name=?", (migration_name,)).fetchone():
+            return []
+        rows = conn.execute(
+            "SELECT c.id,c.job_id,c.warnings_json FROM cues c JOIN jobs j ON j.id=c.job_id "
+            "WHERE j.engine='jaitts' AND j.status!='cancelled' AND c.status='completed'"
+        ).fetchall()
+        affected: dict[str, int] = {}
+        for row in rows:
+            warnings = [
+                warning
+                for warning in json.loads(row["warnings_json"])
+                if "เร่งถึง 1.35 เท่า" not in warning
+                and not warning.startswith("เสียงยังทับ cue ถัดไป")
+                and not warning.startswith("เสียงยาวถึง cue ถัดไป")
+            ]
+            conn.execute(
+                "UPDATE cues SET status='pending',warnings_json=?,audio_path=NULL,"
+                "original_duration_ms=NULL,final_duration_ms=NULL,speed_factor=1.0,attempts=0,error=NULL "
+                "WHERE id=?",
+                (json.dumps(warnings, ensure_ascii=False), row["id"]),
+            )
+            affected[row["job_id"]] = affected.get(row["job_id"], 0) + 1
+        now = utc_now()
+        for job_id in affected:
+            conn.execute(
+                "UPDATE jobs SET status='paused',error=NULL,"
+                "wait_reason='รีเซ็ตการจัดเวลาเดิม กดทำต่อเพื่อใช้ timeline แบบธรรมชาติ',"
+                "next_attempt_at=NULL,completed_at=NULL,updated_at=? WHERE id=?",
+                (now, job_id),
+            )
+        details = [{"job_id": job_id, "reset_cues": count} for job_id, count in affected.items()]
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            (migration_name, now, json.dumps(details, ensure_ascii=False)),
+        )
+    return details
+
+
 def row_dict(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row else None
 
@@ -354,6 +401,7 @@ def update_job(job_id: str, **fields) -> None:
         "voice_profile_id",
         "nfe_step",
         "inference_speed",
+        "max_start_delay_ms",
         "status",
         "error",
         "wait_reason",
@@ -466,17 +514,19 @@ def delete_voice_profile(profile_id: str) -> str | None:
 
 def get_settings() -> dict:
     with connect() as conn:
-        row = conn.execute("SELECT nfe_step,inference_speed,allow_cpu FROM settings WHERE id=1").fetchone()
+        row = conn.execute(
+            "SELECT nfe_step,inference_speed,max_start_delay_ms,allow_cpu FROM settings WHERE id=1"
+        ).fetchone()
     item = dict(row)
     item["allow_cpu"] = bool(item["allow_cpu"])
     return item
 
 
-def save_settings(nfe_step: int, inference_speed: float, allow_cpu: bool) -> dict:
+def save_settings(nfe_step: int, inference_speed: float, max_start_delay_ms: int, allow_cpu: bool) -> dict:
     with connect() as conn:
         conn.execute(
-            "UPDATE settings SET nfe_step=?,inference_speed=?,allow_cpu=? WHERE id=1",
-            (nfe_step, inference_speed, int(allow_cpu)),
+            "UPDATE settings SET nfe_step=?,inference_speed=?,max_start_delay_ms=?,allow_cpu=? WHERE id=1",
+            (nfe_step, inference_speed, max_start_delay_ms, int(allow_cpu)),
         )
     return get_settings()
 

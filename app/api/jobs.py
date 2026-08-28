@@ -99,6 +99,7 @@ def start_job(job_id: str, request: StartRequest) -> dict:
         voice_profile_id=request.voice_profile_id,
         nfe_step=request.nfe_step,
         inference_speed=request.speed,
+        max_start_delay_ms=settings["max_start_delay_ms"],
         status="queued",
         error=None,
         wait_reason=None,
@@ -124,7 +125,15 @@ def resume_job(job_id: str) -> dict:
         raise HTTPException(409, "งานนี้ทำต่อไม่ได้")
     if job["status"] == "failed":
         database.reset_failed_cues(job_id)
-    database.update_job(job_id, status="queued", error=None, wait_reason=None, next_attempt_at=None)
+    settings = database.get_settings()
+    database.update_job(
+        job_id,
+        max_start_delay_ms=settings["max_start_delay_ms"],
+        status="queued",
+        error=None,
+        wait_reason=None,
+        next_attempt_at=None,
+    )
     worker.wake()
     return require_job(job_id)
 

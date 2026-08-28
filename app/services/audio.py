@@ -108,13 +108,14 @@ def has_active_audio_tail(path: Path, tail_ms: int = 120, threshold_db: float = 
     return tail_rms_db > threshold_db
 
 
-def fit_to_duration(source: Path, target: Path, target_ms: int) -> tuple[int, float, bool]:
+def fit_before_next_start(source: Path, target: Path, available_ms: int | None) -> tuple[int, float, bool]:
+    """Speed up only when natural speech would reach the next cue start."""
     original_ms = wav_duration_ms(source)
-    if original_ms <= target_ms:
+    if available_ms is None or original_ms <= available_ms:
         if source.resolve() != target.resolve():
             shutil.copy2(source, target)
         return original_ms, 1.0, False
-    required = original_ms / target_ms
+    required = original_ms / available_ms if available_ms > 0 else float("inf")
     speed = min(required, MAX_SPEED)
     binary = ffmpeg_path()
     if not binary:
@@ -143,15 +144,46 @@ def fit_to_duration(source: Path, target: Path, target_ms: int) -> tuple[int, fl
     if result.returncode:
         raise AudioError(result.stderr.strip() or "FFmpeg ปรับความเร็วไม่สำเร็จ")
     final_ms = wav_duration_ms(target)
-    return final_ms, speed, final_ms > target_ms + 20
+    return final_ms, speed, final_ms > available_ms + 20
 
 
-def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
+def plan_timeline(cues: list[dict], max_start_delay_ms: int) -> list[dict]:
+    """Delay each cue only enough to avoid prior speech, capped relative to its SRT start."""
+    timeline = []
+    latest_end_ms = 0
+    for cue in sorted(cues, key=lambda item: item["position"]):
+        if cue["status"] != "completed" or not cue.get("audio_path"):
+            continue
+        requested_start_ms = int(cue["start_ms"])
+        audio_ms = int(cue.get("final_duration_ms") or wav_duration_ms(Path(cue["audio_path"])))
+        required_delay_ms = max(0, latest_end_ms - requested_start_ms)
+        applied_delay_ms = min(required_delay_ms, max_start_delay_ms)
+        actual_start_ms = requested_start_ms + applied_delay_ms
+        overlap_ms = max(0, latest_end_ms - actual_start_ms)
+        actual_end_ms = actual_start_ms + audio_ms
+        latest_end_ms = max(latest_end_ms, actual_end_ms)
+        timeline.append(
+            {
+                "cue": cue,
+                "requested_start_ms": requested_start_ms,
+                "actual_start_ms": actual_start_ms,
+                "actual_end_ms": actual_end_ms,
+                "audio_ms": audio_ms,
+                "delay_ms": applied_delay_ms,
+                "overlap_ms": overlap_ms,
+            }
+        )
+    return timeline
+
+
+def assemble(
+    job_dir: Path, cues: list[dict], max_start_delay_ms: int = 1000
+) -> tuple[Path, Path, int, list[dict]]:
     binary = ffmpeg_path()
     if not binary:
         raise AudioError("ไม่พบ FFmpeg ใน PATH")
-    completed = [cue for cue in cues if cue["status"] == "completed" and cue.get("audio_path")]
-    if not completed:
+    timeline = plan_timeline(cues, max_start_delay_ms)
+    if not timeline:
         raise AudioError("ไม่มีเสียงที่พร้อมประกอบ")
 
     wav_out = job_dir / "output.wav"
@@ -159,12 +191,13 @@ def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
     filter_file = job_dir / "mix-filter.txt"
     args = [binary, "-y", "-v", "error"]
     filters = []
-    for index, cue in enumerate(completed):
+    for index, item in enumerate(timeline):
+        cue = item["cue"]
         args.extend(["-i", str(Path(cue["audio_path"]).resolve())])
-        filters.append(f"[{index}:a]adelay={cue['start_ms']}:all=1[a{index}]")
-    labels = "".join(f"[a{i}]" for i in range(len(completed)))
+        filters.append(f"[{index}:a]adelay={item['actual_start_ms']}:all=1[a{index}]")
+    labels = "".join(f"[a{i}]" for i in range(len(timeline)))
     filters.append(
-        f"{labels}amix=inputs={len(completed)}:duration=longest:normalize=0,"
+        f"{labels}amix=inputs={len(timeline)}:duration=longest:normalize=0,"
         f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE}[out]"
     )
     filter_args = _filter_complex_args(";\n".join(filters), filter_file)
@@ -192,21 +225,25 @@ def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
     )
     if result.returncode:
         raise AudioError(result.stderr.strip() or "FFmpeg สร้าง MP3 ไม่สำเร็จ")
-    return wav_out, mp3_out, wav_duration_ms(wav_out)
+    return wav_out, mp3_out, wav_duration_ms(wav_out), timeline
 
 
-def write_report(job_dir: Path, job: dict, output_duration_ms: int) -> None:
-    overflow = [
+def write_report(job_dir: Path, job: dict, output_duration_ms: int, timeline: list[dict]) -> None:
+    timing = [
         {
-            "position": cue["position"],
-            "source_index": cue["source_index"],
-            "text": cue["text"],
-            "slot_ms": cue["end_ms"] - cue["start_ms"],
-            "audio_ms": cue["final_duration_ms"],
-            "speed_factor": cue["speed_factor"],
+            "position": item["cue"]["position"],
+            "source_index": item["cue"]["source_index"],
+            "text": item["cue"]["text"],
+            "requested_start_ms": item["requested_start_ms"],
+            "subtitle_end_ms": item["cue"]["end_ms"],
+            "actual_start_ms": item["actual_start_ms"],
+            "actual_end_ms": item["actual_end_ms"],
+            "audio_ms": item["audio_ms"],
+            "delay_ms": item["delay_ms"],
+            "overlap_ms": item["overlap_ms"],
+            "speed_factor": item["cue"]["speed_factor"],
         }
-        for cue in job["cues"]
-        if cue.get("final_duration_ms", 0) > cue["end_ms"] - cue["start_ms"] + 20
+        for item in timeline
     ]
     report = {
         "job_id": job["id"],
@@ -215,16 +252,24 @@ def write_report(job_dir: Path, job: dict, output_duration_ms: int) -> None:
         "model": job["model"],
         "nfe_step": job.get("nfe_step"),
         "inference_speed": job.get("inference_speed"),
+        "max_start_delay_ms": job.get("max_start_delay_ms"),
         "output_duration_ms": output_duration_ms,
-        "overflow_cues": overflow,
+        "timeline": timing,
+        "delayed_cues": [item for item in timing if item["delay_ms"] > 0],
+        "overlapping_cues": [item for item in timing if item["overlap_ms"] > 0],
         "warnings": job["warnings"],
     }
     (job_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    lines = ["position,source_index,slot_ms,audio_ms,speed_factor,text"]
-    for item in overflow:
+    lines = [
+        "position,source_index,requested_start_ms,subtitle_end_ms,actual_start_ms,"
+        "actual_end_ms,audio_ms,delay_ms,overlap_ms,speed_factor,text"
+    ]
+    for item in timing:
         safe = item["text"].replace('"', '""')
         lines.append(
-            f"{item['position']},{item['source_index']},{item['slot_ms']},{item['audio_ms']},"
+            f"{item['position']},{item['source_index']},{item['requested_start_ms']},"
+            f"{item['subtitle_end_ms']},{item['actual_start_ms']},{item['actual_end_ms']},"
+            f"{item['audio_ms']},{item['delay_ms']},{item['overlap_ms']},"
             f'{item["speed_factor"]:.4f},"{safe}"'
         )
     (job_dir / "report.csv").write_text("\ufeff" + "\n".join(lines), encoding="utf-8")

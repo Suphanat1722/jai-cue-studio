@@ -139,3 +139,28 @@ def test_cue_audio_is_isolated_and_project_can_be_deleted(isolated_db, monkeypat
         assert not (jobs / first["id"]).exists()
         assert (jobs / second["id"]).is_dir()
         assert client.get(second_url).content == second_audio
+
+
+def test_updates_and_validates_maximum_start_delay(isolated_db):
+    with TestClient(app) as client:
+        response = client.put(
+            "/api/settings/local",
+            json={
+                "nfe_step": 32,
+                "inference_speed": 1.0,
+                "max_start_delay_ms": 1500,
+                "allow_cpu": True,
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["max_start_delay_ms"] == 1500
+        invalid = client.put(
+            "/api/settings/local",
+            json={
+                "nfe_step": 32,
+                "inference_speed": 1.0,
+                "max_start_delay_ms": 5001,
+                "allow_cpu": True,
+            },
+        )
+        assert invalid.status_code == 422

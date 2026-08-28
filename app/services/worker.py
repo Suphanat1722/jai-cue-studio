@@ -16,7 +16,14 @@ from ..core.config import (
     MODEL_REVISION,
 )
 from ..repositories import database as db
-from .audio import AudioError, assemble, fit_to_duration, has_active_audio_tail, wav_duration_ms, write_report
+from .audio import (
+    AudioError,
+    assemble,
+    fit_before_next_start,
+    has_active_audio_tail,
+    wav_duration_ms,
+    write_report,
+)
 from .inference import inference_service, read_model_status
 from .speech_generation import needs_mixed_script_duration_retry
 
@@ -161,14 +168,33 @@ class JobWorker:
                     shutil.copy2(raw_path, cache_path)
                     db.cache_put(cache_key, str(cache_path), original_ms)
 
-            slot_ms = cue["end_ms"] - cue["start_ms"]
-            final_ms, speed_factor, overflow = fit_to_duration(raw_path, final_path, slot_ms)
-            warnings = json.loads(cue["warnings_json"])
+            next_subtitle = next(
+                (item for item in job["cues"] if item["position"] == cue["position"] + 1), None
+            )
+            available_ms = max(0, next_subtitle["start_ms"] - cue["start_ms"]) if next_subtitle else None
+            final_ms, speed_factor, reaches_next_cue = fit_before_next_start(
+                raw_path, final_path, available_ms
+            )
+            generated_timing_warnings = {
+                "เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า",
+                "เสียงยาวเกินช่วงหลังเร่งถึง 1.25 เท่า",
+            }
+            warnings = [
+                warning
+                for warning in json.loads(cue["warnings_json"])
+                if warning not in generated_timing_warnings
+                and not warning.startswith("เสียงยังทับ cue ถัดไป")
+                and not warning.startswith("เสียงยาวถึง cue ถัดไป")
+            ]
             truncation_warning = "ปลายเสียงยังมีพลังงานสูงหลังลองเพิ่มเวลา 3 ครั้ง กรุณาตรวจฟังและสร้างใหม่"
             if possible_truncation and truncation_warning not in warnings:
                 warnings.append(truncation_warning)
-            if overflow and "เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า" not in warnings:
-                warnings.append("เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า")
+            max_delay_ms = int(job.get("max_start_delay_ms", 1000))
+            if reaches_next_cue and available_ms is not None:
+                if final_ms <= available_ms + max_delay_ms:
+                    warnings.append(f"เสียงยาวถึง cue ถัดไป ระบบจะเลื่อน cue ถัดไปไม่เกิน {max_delay_ms} ms")
+                else:
+                    warnings.append(f"เสียงยังทับ cue ถัดไปหลังเร่ง 1.25 เท่าและเลื่อนถึงเพดาน {max_delay_ms} ms")
             db.update_cue(
                 cue["id"],
                 status="completed",
@@ -203,11 +229,13 @@ class JobWorker:
             return
         try:
             job_dir = JOBS_DIR / job_id
-            _, _, duration = assemble(job_dir, job["cues"])
+            _, _, duration, timeline = assemble(
+                job_dir, job["cues"], int(job.get("max_start_delay_ms", 1000))
+            )
             refreshed = db.get_job(job_id)
             if refreshed is None:
                 raise RuntimeError("ไม่พบงานหลังประกอบไฟล์เสียง")
-            write_report(job_dir, refreshed, duration)
+            write_report(job_dir, refreshed, duration, timeline)
             has_warnings = bool(refreshed["warnings"]) or any(c["warnings"] for c in refreshed["cues"])
             db.update_job(
                 job_id,

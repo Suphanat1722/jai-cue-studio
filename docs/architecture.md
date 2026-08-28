@@ -17,7 +17,8 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 2. inference process โหลด JaiTTS และ Vocos บน CUDA หรือ CPU หนึ่งครั้ง
 3. queue worker ประเมินเวลาจากอักขระ Unicode และสร้างเสียงทีละ cue โดยลองเพิ่มเวลาสำหรับข้อความผสมที่ยังชนขอบไฟล์
 4. หลัง cue สำเร็จ ระบบบันทึก cache และ SQLite ก่อนเริ่ม cue ถัดไป
-5. เมื่อครบทุก cue FFmpeg จะวางเสียงบน timeline, mix ช่วงซ้อน และส่งออก WAV/MP3
+5. เมื่อครบทุก cue ระบบวางเสียงตาม start time โดยไม่ยืดหรือบังคับจบที่ end time หากเสียงชน cue ถัดไปจะเร่งไม่เกิน 1.25x แล้วเลื่อน cue ถัดไปตามเพดานที่ตั้งไว้ ส่วนที่ยังเกินเพดานจึง mix ซ้อนกัน
+6. FFmpeg ส่งออก WAV/MP3 และรายงาน requested start, actual start, delay, overlap และ speed ของทุก cue
 
 ## Persistence boundaries
 

@@ -263,7 +263,8 @@ function renderJob() {
   $("#wait-reason").textContent =
     j.error || j.wait_reason || "ผลลัพธ์ถูกบันทึกหลังจบแต่ละ cue";
   $("#chosen-profile").textContent = j.voice_profile_name || "—";
-  $("#quality").textContent = `${j.nfe_step} steps`;
+  $("#quality").textContent =
+    `${j.nfe_step} steps · เลื่อนได้ ${j.max_start_delay_ms ?? 1000} ms`;
   const m = j.model_status || modelStatus;
   $("#device").textContent = (m.device || m.state || "—").toUpperCase();
   $("#pause").classList.toggle(
@@ -389,6 +390,7 @@ async function loadSettings() {
   const s = await api("/api/settings/local");
   $("#setting-nfe").value = s.nfe_step;
   $("#setting-speed").value = s.inference_speed;
+  $("#setting-max-delay").value = s.max_start_delay_ms;
   $("#allow-cpu").checked = s.allow_cpu;
   $("#nfe").value = s.nfe_step;
   $("#speed").value = s.inference_speed;
@@ -401,6 +403,7 @@ async function saveSettings() {
       body: JSON.stringify({
         nfe_step: Number($("#setting-nfe").value),
         inference_speed: Number($("#setting-speed").value),
+        max_start_delay_ms: Number($("#setting-max-delay").value),
         allow_cpu: $("#allow-cpu").checked,
       }),
     });

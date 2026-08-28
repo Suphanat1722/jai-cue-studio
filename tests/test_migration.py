@@ -89,3 +89,37 @@ def test_reference_leak_migration_resets_completed_audio_without_resuming(isolat
     assert reset["cues"][0]["audio_path"] is None
     assert reset["cues"][0]["warnings"] == []
     assert db.reset_reference_leak_outputs() == []
+
+
+def test_natural_timeline_migration_resets_old_fitted_audio(isolated_db, tmp_path):
+    job_id = "old-timeline-job"
+    db.create_job(
+        job_id,
+        "timeline.srt",
+        "utf-8",
+        MODEL_NAME,
+        [],
+        [ParsedCue(1, "1", 0, 1000, "ประโยค", [])],
+    )
+    audio = tmp_path / "fitted.wav"
+    audio.write_bytes(b"old fitted audio")
+    job = db.get_job(job_id)
+    db.update_job(job_id, status="completed", completed_at=db.utc_now())
+    db.update_cue(
+        job["cues"][0]["id"],
+        status="completed",
+        audio_path=str(audio),
+        original_duration_ms=2000,
+        final_duration_ms=1500,
+        speed_factor=1.35,
+    )
+    with db.connect() as conn:
+        conn.execute("DELETE FROM migrations WHERE name='jaitts_natural_timeline_v4'")
+
+    assert db.reset_legacy_timeline_outputs() == [{"job_id": job_id, "reset_cues": 1}]
+    reset = db.get_job(job_id)
+    assert reset["status"] == "paused"
+    assert reset["completed_cues"] == 0
+    assert reset["cues"][0]["audio_path"] is None
+    assert reset["wait_reason"] == "รีเซ็ตการจัดเวลาเดิม กดทำต่อเพื่อใช้ timeline แบบธรรมชาติ"
+    assert db.reset_legacy_timeline_outputs() == []

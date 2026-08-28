@@ -6,9 +6,10 @@ from app.services.audio import (
     INLINE_FILTER_LIMIT,
     _filter_complex_args,
     assemble,
-    fit_to_duration,
+    fit_before_next_start,
     has_active_audio_tail,
     normalize_reference,
+    plan_timeline,
     write_pcm_wav,
 )
 
@@ -21,22 +22,31 @@ def tone(duration_ms: int, frequency: int = 440) -> bytes:
     )
 
 
-def test_write_and_fit_audio(tmp_path):
+def test_speeds_audio_only_enough_to_avoid_the_next_start(tmp_path):
     source, output = tmp_path / "raw.wav", tmp_path / "fit.wav"
     assert 990 <= write_pcm_wav(source, tone(1000)) <= 1010
-    final_ms, speed, overflow = fit_to_duration(source, output, 800)
+    final_ms, speed, overlap = fit_before_next_start(source, output, 800)
     assert 1.20 < speed < 1.30
     assert 780 <= final_ms <= 820
-    assert not overflow
+    assert not overlap
 
 
-def test_caps_speed_and_reports_overflow(tmp_path):
+def test_caps_collision_speed_at_1_25(tmp_path):
     source, output = tmp_path / "raw.wav", tmp_path / "fit.wav"
     write_pcm_wav(source, tone(2000))
-    final_ms, speed, overflow = fit_to_duration(source, output, 800)
-    assert speed == 1.35
+    final_ms, speed, overlap = fit_before_next_start(source, output, 800)
+    assert speed == 1.25
     assert final_ms > 800
-    assert overflow
+    assert overlap
+
+
+def test_last_cue_keeps_its_natural_duration(tmp_path):
+    source, output = tmp_path / "raw.wav", tmp_path / "natural.wav"
+    write_pcm_wav(source, tone(2000))
+    final_ms, speed, overlap = fit_before_next_start(source, output, None)
+    assert 1990 <= final_ms <= 2010
+    assert speed == 1.0
+    assert not overlap
 
 
 def test_assemble_timeline_and_mp3(tmp_path):
@@ -44,12 +54,75 @@ def test_assemble_timeline_and_mp3(tmp_path):
     write_pcm_wav(first, tone(500))
     write_pcm_wav(second, tone(500, 660))
     cues = [
-        {"status": "completed", "audio_path": str(first), "start_ms": 0},
-        {"status": "completed", "audio_path": str(second), "start_ms": 1000},
+        {
+            "position": 1,
+            "status": "completed",
+            "audio_path": str(first),
+            "start_ms": 0,
+            "final_duration_ms": 500,
+        },
+        {
+            "position": 2,
+            "status": "completed",
+            "audio_path": str(second),
+            "start_ms": 1000,
+            "final_duration_ms": 500,
+        },
     ]
-    wav, mp3, duration = assemble(tmp_path, cues)
+    wav, mp3, duration, timeline = assemble(tmp_path, cues)
     assert wav.is_file() and mp3.is_file()
     assert 1450 <= duration <= 1550
+    assert [item["actual_start_ms"] for item in timeline] == [0, 1000]
+
+
+def test_timeline_uses_gap_then_caps_delay_and_allows_remaining_overlap(tmp_path):
+    audio = tmp_path / "voice.wav"
+    write_pcm_wav(audio, tone(500))
+
+    within_gap = plan_timeline(
+        [
+            {
+                "position": 1,
+                "status": "completed",
+                "audio_path": str(audio),
+                "start_ms": 0,
+                "final_duration_ms": 4000,
+            },
+            {
+                "position": 2,
+                "status": "completed",
+                "audio_path": str(audio),
+                "start_ms": 5000,
+                "final_duration_ms": 500,
+            },
+        ],
+        1000,
+    )
+    assert within_gap[1]["actual_start_ms"] == 5000
+    assert within_gap[1]["delay_ms"] == 0
+
+    capped = plan_timeline(
+        [
+            {
+                "position": 1,
+                "status": "completed",
+                "audio_path": str(audio),
+                "start_ms": 0,
+                "final_duration_ms": 7000,
+            },
+            {
+                "position": 2,
+                "status": "completed",
+                "audio_path": str(audio),
+                "start_ms": 5000,
+                "final_duration_ms": 500,
+            },
+        ],
+        1000,
+    )
+    assert capped[1]["actual_start_ms"] == 6000
+    assert capped[1]["delay_ms"] == 1000
+    assert capped[1]["overlap_ms"] == 1000
 
 
 def test_normalize_reference_and_hash(tmp_path):
