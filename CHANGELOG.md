@@ -2,6 +2,13 @@
 
 รูปแบบเอกสารนี้อิงแนวทาง Keep a Changelog และโปรเจกต์ใช้ Semantic Versioning
 
+## [0.2.1] - 2026-08-28
+
+### Fixed
+
+- รองรับ FFmpeg บน Windows ที่ไม่มี `filter_complex_script` สำหรับงานขนาดเล็ก
+- คงการใช้ filter script สำหรับงาน SRT ขนาดใหญ่เพื่อไม่ให้คำสั่งยาวเกินข้อจำกัดของ Windows
+
 ## [0.2.0] - 2026-08-28
 
 ### Added

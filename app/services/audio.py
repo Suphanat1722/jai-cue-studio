@@ -14,6 +14,17 @@ class AudioError(RuntimeError):
     pass
 
 
+INLINE_FILTER_LIMIT = 4000
+
+
+def _filter_complex_args(filter_graph: str, filter_file: Path) -> list[str]:
+    """Return portable FFmpeg filter arguments without exceeding Windows command limits."""
+    if len(filter_graph) <= INLINE_FILTER_LIMIT:
+        return ["-filter_complex", filter_graph]
+    filter_file.write_text(filter_graph, encoding="utf-8")
+    return ["-filter_complex_script", str(filter_file)]
+
+
 def normalize_reference(source: Path, target: Path) -> tuple[int, str, list[str]]:
     binary = ffmpeg_path()
     if not binary:
@@ -134,11 +145,10 @@ def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
         f"{labels}amix=inputs={len(completed)}:duration=longest:normalize=0,"
         f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE}[out]"
     )
-    filter_file.write_text(";\n".join(filters), encoding="utf-8")
+    filter_args = _filter_complex_args(";\n".join(filters), filter_file)
     args.extend(
         [
-            "-filter_complex_script",
-            str(filter_file),
+            *filter_args,
             "-map",
             "[out]",
             "-ac",

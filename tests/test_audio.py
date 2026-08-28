@@ -2,7 +2,14 @@ import math
 import struct
 
 from app.core.config import SAMPLE_RATE
-from app.services.audio import assemble, fit_to_duration, normalize_reference, write_pcm_wav
+from app.services.audio import (
+    INLINE_FILTER_LIMIT,
+    _filter_complex_args,
+    assemble,
+    fit_to_duration,
+    normalize_reference,
+    write_pcm_wav,
+)
 
 
 def tone(duration_ms: int, frequency: int = 440) -> bytes:
@@ -51,3 +58,10 @@ def test_normalize_reference_and_hash(tmp_path):
     assert 5900 <= duration <= 6100
     assert len(digest) == 64
     assert warnings == []
+
+
+def test_large_filter_graph_uses_script_file(tmp_path):
+    filter_file = tmp_path / "mix-filter.txt"
+    graph = "a" * (INLINE_FILTER_LIMIT + 1)
+    assert _filter_complex_args(graph, filter_file) == ["-filter_complex_script", str(filter_file)]
+    assert filter_file.read_text(encoding="utf-8") == graph
