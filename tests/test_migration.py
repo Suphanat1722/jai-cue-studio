@@ -123,3 +123,36 @@ def test_natural_timeline_migration_resets_old_fitted_audio(isolated_db, tmp_pat
     assert reset["cues"][0]["audio_path"] is None
     assert reset["wait_reason"] == "รีเซ็ตการจัดเวลาเดิม กดทำต่อเพื่อใช้ timeline แบบธรรมชาติ"
     assert db.reset_legacy_timeline_outputs() == []
+
+
+def test_mismatched_reference_migration_resets_generated_audio(isolated_db, tmp_path):
+    job_id = "clipped-reference-job"
+    db.create_job(
+        job_id,
+        "clarity.srt",
+        "utf-8",
+        MODEL_NAME,
+        [],
+        [ParsedCue(1, "1", 0, 2000, "มาประกอบเข้าด้วยกัน", [])],
+    )
+    audio = tmp_path / "unclear.wav"
+    audio.write_bytes(b"unclear generated audio")
+    job = db.get_job(job_id)
+    db.update_job(job_id, status="paused")
+    db.update_cue(
+        job["cues"][0]["id"],
+        status="completed",
+        audio_path=str(audio),
+        original_duration_ms=1013,
+        final_duration_ms=1013,
+    )
+    with db.connect() as conn:
+        conn.execute("DELETE FROM migrations WHERE name='jaitts_matched_reference_v5'")
+
+    assert db.reset_mismatched_reference_outputs() == [{"job_id": job_id, "reset_cues": 1}]
+    reset = db.get_job(job_id)
+    assert reset["status"] == "paused"
+    assert reset["completed_cues"] == 0
+    assert reset["cues"][0]["audio_path"] is None
+    assert reset["wait_reason"] == ("รีเซ็ตเสียงที่ reference กับ transcript ไม่ตรงกัน กดทำต่อเพื่อสร้างใหม่")
+    assert db.reset_mismatched_reference_outputs() == []

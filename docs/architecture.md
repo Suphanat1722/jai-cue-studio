@@ -28,6 +28,8 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 
 ก่อน inference ระบบ preprocess reference เพียงครั้งเดียว แล้วใช้ไฟล์และ transcript ที่ได้ชุดเดียวกันในการคำนวณ fixed duration และเป็น conditioning input โดยตรง จึงตัดช่วง reference ออกจาก mel output ที่ตำแหน่งเดียวกับที่ใช้สร้างจริง
 
+ระบบปิด `clip_short` ของ FlowTTS เพราะการตัดเสียงโดยไม่ตัด transcript ที่ผู้ใช้กรอกให้ตรงกันจะทำให้อัตราพูดที่ประมาณได้เร็วเกินจริง Reference ที่ normalize แล้วจึงถูกเก็บครบทั้งเสียงและข้อความตลอด inference
+
 ## Model boundary
 
 JaiTTS weights ไม่รวมอยู่ใน repository ระบบค้นหา `model.pt` และ `vocab.txt` จาก `models/JaiTTS-F5TTS` หรือรูปแบบ Hugging Face cache ที่วางใน workspace เท่านั้น ส่วน Vocos ถูก cache แยกใน `data/hf-cache`

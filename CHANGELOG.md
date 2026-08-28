@@ -2,6 +2,13 @@
 
 รูปแบบเอกสารนี้อิงแนวทาง Keep a Changelog และโปรเจกต์ใช้ Semantic Versioning
 
+## [0.4.1] - 2026-08-28
+
+### Fixed
+
+- ปิดการตัด reference audio ภายใน FlowTTS เมื่อผู้ใช้มี transcript เต็ม ป้องกันอัตราพูดที่คำนวณสั้นเกินจริงและเสียงกลืนคำ
+- เปลี่ยน cache revision และรีเซ็ต cue ที่สร้างด้วย reference ซึ่งถูกตัดไม่ตรงกับ transcript
+
 ## [0.4.0] - 2026-08-28
 
 ### Added

@@ -17,7 +17,8 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
 
     captured = {}
 
-    def preprocess_ref_audio_text(_path, text):
+    def preprocess_ref_audio_text(_path, text, clip_short=True):
+        captured["clip_short"] = clip_short
         sf.write(processed_reference, np.zeros(2 * 24_000, dtype=np.float32), 24_000)
         return str(processed_reference), f"{text}. "
 
@@ -93,6 +94,7 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
 
     expected_seconds = 2 + 2 * count_spoken_characters("ใหม่") / count_spoken_characters("ต้นฉบับ. ")
     assert captured["ref_file"] == str(processed_reference)
+    assert captured["clip_short"] is False
     assert captured["fix_duration"] == pytest.approx(expected_seconds)
     assert captured["seed"] == 123
     assert output.is_file()

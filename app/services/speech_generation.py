@@ -58,8 +58,7 @@ def generate_speech(
     import soundfile as sf
     from f5_tts.model.utils import seed_everything
     from flowtts.infer.utils_infer import infer_process, preprocess_ref_audio_text
-    from flowtts.inference import convert_to_wav, remove_silence_edges
-    from pydub import AudioSegment
+    from flowtts.inference import convert_to_wav
 
     reference_file = reference_audio
     if not reference_audio.lower().endswith(".wav"):
@@ -67,16 +66,10 @@ def generate_speech(
         convert_to_wav(reference_audio, str(converted_reference))
         reference_file = str(converted_reference)
 
-    prepared_reference = pipeline.temp_dir / "temp_short_ref.wav"
-    reference_segment = AudioSegment.from_file(reference_file)
-    non_silent_reference = pipeline._process_audio_silence(reference_segment)
-    prepared_segment = remove_silence_edges(non_silent_reference) + AudioSegment.silent(
-        duration=pipeline.audio_config.silence_padding
-    )
-    prepared_segment.export(str(prepared_reference), format="wav")
-
     inference_reference, inference_reference_text = preprocess_ref_audio_text(
-        str(prepared_reference), reference_text
+        reference_file,
+        reference_text,
+        clip_short=False,
     )
     try:
         reference_info = sf.info(inference_reference)
@@ -114,6 +107,6 @@ def generate_speech(
         pipeline.model.export_wav(waveform, output_file)
     finally:
         generated_reference = Path(inference_reference)
-        if generated_reference != prepared_reference:
+        if generated_reference.resolve() != Path(reference_file).resolve():
             generated_reference.unlink(missing_ok=True)
     return str(Path(output_file))
