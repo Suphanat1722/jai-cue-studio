@@ -25,6 +25,8 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 
 ไฟล์เสียงราย cue ถูกเสิร์ฟจาก path ที่ตรวจว่าต้องอยู่ใต้ UUID directory ของงานนั้นเท่านั้น การลบงานจะ stage directory ก่อนลบแถวฐานข้อมูลและลบไฟล์จริง ส่วน cache กลางไม่ถูกลบเพราะอาจใช้ร่วมกับงานอื่นที่มี input และ inference configuration ตรงกันทุกค่า
 
+ก่อน inference ระบบ preprocess reference เพียงครั้งเดียว แล้วใช้ไฟล์และ transcript ที่ได้ชุดเดียวกันในการคำนวณ fixed duration และเป็น conditioning input โดยตรง จึงตัดช่วง reference ออกจาก mel output ที่ตำแหน่งเดียวกับที่ใช้สร้างจริง
+
 ## Model boundary
 
 JaiTTS weights ไม่รวมอยู่ใน repository ระบบค้นหา `model.pt` และ `vocab.txt` จาก `models/JaiTTS-F5TTS` หรือรูปแบบ Hugging Face cache ที่วางใน workspace เท่านั้น ส่วน Vocos ถูก cache แยกใน `data/hf-cache`

@@ -1,7 +1,10 @@
 import hashlib
+import json
 from pathlib import Path
 
+from app.core.config import MODEL_NAME
 from app.repositories import database as db
+from app.services.srt import ParsedCue
 
 
 def test_database_is_tracked_by_alembic(isolated_db):
@@ -47,3 +50,42 @@ def test_gemini_migration_preserves_source_and_resets_job(isolated_db, monkeypat
     job = db.get_job(migrated[0]["new_job_id"])
     assert job["status"] == "draft" and job["model"] == "JTS-AI/JaiTTS-F5TTS"
     assert job["total_cues"] == 2
+
+
+def test_reference_leak_migration_resets_completed_audio_without_resuming(isolated_db, tmp_path):
+    job_id = "reference-leak-job"
+    db.create_job(
+        job_id,
+        "test.srt",
+        "utf-8",
+        MODEL_NAME,
+        [],
+        [ParsedCue(1, "1", 0, 1000, "ข้อความใหม่", [])],
+    )
+    audio = tmp_path / "old.wav"
+    audio.write_bytes(b"old generated audio")
+    job = db.get_job(job_id)
+    cue_id = job["cues"][0]["id"]
+    db.update_job(job_id, status="running")
+    db.update_cue(
+        cue_id,
+        status="completed",
+        warnings_json=json.dumps(["เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า"], ensure_ascii=False),
+        audio_path=str(audio),
+        original_duration_ms=5000,
+        final_duration_ms=3700,
+        speed_factor=1.35,
+        attempts=2,
+    )
+    with db.connect() as conn:
+        conn.execute("DELETE FROM migrations WHERE name='jaitts_reference_leak_v3'")
+
+    assert db.reset_reference_leak_outputs() == [{"job_id": job_id, "reset_cues": 1}]
+    reset = db.get_job(job_id)
+    assert reset["status"] == "paused"
+    assert reset["completed_cues"] == 0
+    assert reset["wait_reason"] == "รีเซ็ตเสียงเดิมที่มี reference นำหน้า กดทำต่อเพื่อสร้างใหม่"
+    assert reset["cues"][0]["status"] == "pending"
+    assert reset["cues"][0]["audio_path"] is None
+    assert reset["cues"][0]["warnings"] == []
+    assert db.reset_reference_leak_outputs() == []

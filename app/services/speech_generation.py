@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,10 @@ def generate_speech(
     speech_speed: float,
     duration_multiplier: float,
 ) -> str:
-    """Generate speech with an explicit Unicode-aware duration instead of FlowTTS byte timing."""
+    """Generate only the continuation after preprocessing the reference exactly once."""
+    import soundfile as sf
+    from f5_tts.model.utils import seed_everything
+    from flowtts.infer.utils_infer import infer_process, preprocess_ref_audio_text
     from flowtts.inference import convert_to_wav, remove_silence_edges
     from pydub import AudioSegment
 
@@ -71,25 +75,45 @@ def generate_speech(
     )
     prepared_segment.export(str(prepared_reference), format="wav")
 
-    total_duration_seconds = estimate_total_duration_seconds(
-        len(prepared_segment) / 1000,
-        reference_text,
-        text,
-        speech_speed,
-        duration_multiplier,
+    inference_reference, inference_reference_text = preprocess_ref_audio_text(
+        str(prepared_reference), reference_text
     )
-    pipeline.model.infer(
-        ref_file=str(prepared_reference),
-        ref_text=reference_text,
-        gen_text=text,
-        target_rms=pipeline.audio_config.target_rms,
-        cross_fade_duration=pipeline.audio_config.cross_fade_duration,
-        nfe_step=pipeline.audio_config.nfe_step,
-        cfg_strength=pipeline.audio_config.cfg_strength,
-        sway_sampling_coef=0.0,
-        speed=speech_speed,
-        fix_duration=total_duration_seconds,
-        file_wave=output_file,
-        seed=pipeline.model_config.seed,
-    )
+    try:
+        reference_info = sf.info(inference_reference)
+        reference_duration_seconds = reference_info.frames / reference_info.samplerate
+        total_duration_seconds = estimate_total_duration_seconds(
+            reference_duration_seconds,
+            inference_reference_text,
+            text,
+            speech_speed,
+            duration_multiplier,
+        )
+        seed = int(pipeline.model_config.seed)
+        if seed == -1:
+            seed = random.randrange(4294967295)
+        seed_everything(seed)
+        pipeline.model.seed = seed
+        waveform, _, _ = infer_process(
+            inference_reference,
+            inference_reference_text,
+            text,
+            pipeline.model.ema_model,
+            pipeline.model.vocoder,
+            pipeline.model.mel_spec_type,
+            target_rms=pipeline.audio_config.target_rms,
+            cross_fade_duration=pipeline.audio_config.cross_fade_duration,
+            nfe_step=pipeline.audio_config.nfe_step,
+            cfg_strength=pipeline.audio_config.cfg_strength,
+            sway_sampling_coef=0.0,
+            speed=speech_speed,
+            fix_duration=total_duration_seconds,
+            device=pipeline.model.device,
+        )
+        if waveform is None:
+            raise RuntimeError("JaiTTS ไม่คืนข้อมูลเสียง")
+        pipeline.model.export_wav(waveform, output_file)
+    finally:
+        generated_reference = Path(inference_reference)
+        if generated_reference != prepared_reference:
+            generated_reference.unlink(missing_ok=True)
     return str(Path(output_file))

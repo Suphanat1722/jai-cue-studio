@@ -146,6 +146,7 @@ def init_db(run_legacy_migration: bool = True) -> None:
     if run_legacy_migration:
         migrate_gemini_jobs()
         cleanup_legacy_cache()
+    reset_reference_leak_outputs()
 
 
 def migrate_gemini_jobs() -> list[dict]:
@@ -213,6 +214,48 @@ def cleanup_legacy_cache() -> None:
         path = Path(value).resolve()
         if path.is_file() and path.is_relative_to(cache_root):
             path.unlink()
+
+
+def reset_reference_leak_outputs() -> list[dict]:
+    """Reset outputs generated before reference preprocessing and duration used the same audio."""
+    migration_name = "jaitts_reference_leak_v3"
+    generated_warnings = {
+        "เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า",
+        "ปลายเสียงยังมีพลังงานสูงหลังลองเพิ่มเวลา 3 ครั้ง กรุณาตรวจฟังและสร้างใหม่",
+    }
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM migrations WHERE name=?", (migration_name,)).fetchone():
+            return []
+        rows = conn.execute(
+            "SELECT c.id,c.job_id,c.warnings_json FROM cues c JOIN jobs j ON j.id=c.job_id "
+            "WHERE j.engine='jaitts' AND j.status!='cancelled' AND c.status='completed'"
+        ).fetchall()
+        affected: dict[str, int] = {}
+        for row in rows:
+            warnings = [
+                warning for warning in json.loads(row["warnings_json"]) if warning not in generated_warnings
+            ]
+            conn.execute(
+                "UPDATE cues SET status='pending',warnings_json=?,audio_path=NULL,"
+                "original_duration_ms=NULL,final_duration_ms=NULL,speed_factor=1.0,attempts=0,error=NULL "
+                "WHERE id=?",
+                (json.dumps(warnings, ensure_ascii=False), row["id"]),
+            )
+            affected[row["job_id"]] = affected.get(row["job_id"], 0) + 1
+        now = utc_now()
+        for job_id in affected:
+            conn.execute(
+                "UPDATE jobs SET status='paused',error=NULL,"
+                "wait_reason='รีเซ็ตเสียงเดิมที่มี reference นำหน้า กดทำต่อเพื่อสร้างใหม่',"
+                "next_attempt_at=NULL,completed_at=NULL,updated_at=? WHERE id=?",
+                (now, job_id),
+            )
+        details = [{"job_id": job_id, "reset_cues": count} for job_id, count in affected.items()]
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            (migration_name, now, json.dumps(details, ensure_ascii=False)),
+        )
+    return details
 
 
 def row_dict(row: sqlite3.Row | None) -> dict | None:
