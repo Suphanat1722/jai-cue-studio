@@ -1,0 +1,11 @@
+{
+  "name": "jaicue-studio-ui",
+  "private": true,
+  "scripts": {
+    "format": "prettier --write app/static",
+    "format:check": "prettier --check app/static"
+  },
+  "devDependencies": {
+    "prettier": "3.6.2"
+  }
+}

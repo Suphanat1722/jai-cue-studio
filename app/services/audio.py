@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import shutil
 import subprocess
 import wave
 from pathlib import Path
 
-from .config import CHANNELS, MAX_SPEED, SAMPLE_RATE, SAMPLE_WIDTH, ffmpeg_path
+from ..core.config import CHANNELS, MAX_SPEED, SAMPLE_RATE, SAMPLE_WIDTH, ffmpeg_path
 
 
 class AudioError(RuntimeError):
@@ -25,9 +25,27 @@ def normalize_reference(source: Path, target: Path) -> tuple[int, str, list[str]
         "loudnorm=I=-20:TP=-2:LRA=7"
     )
     result = subprocess.run(
-        [binary, "-y", "-v", "error", "-i", str(source), "-af", audio_filter,
-         "-ar", str(SAMPLE_RATE), "-ac", "1", "-sample_fmt", "s16", "-c:a", "pcm_s16le", str(target)],
-        capture_output=True, text=True,
+        [
+            binary,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-af",
+            audio_filter,
+            "-ar",
+            str(SAMPLE_RATE),
+            "-ac",
+            "1",
+            "-sample_fmt",
+            "s16",
+            "-c:a",
+            "pcm_s16le",
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode:
         raise AudioError(result.stderr.strip() or "แปลงไฟล์เสียงอ้างอิงไม่สำเร็จ")
@@ -69,9 +87,25 @@ def fit_to_duration(source: Path, target: Path, target_ms: int) -> tuple[int, fl
     if not binary:
         raise AudioError("ไม่พบ FFmpeg ใน PATH")
     result = subprocess.run(
-        [binary, "-y", "-v", "error", "-i", str(source), "-filter:a", f"atempo={speed:.8f}",
-         "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-c:a", "pcm_s16le", str(target)],
-        capture_output=True, text=True,
+        [
+            binary,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-filter:a",
+            f"atempo={speed:.8f}",
+            "-ar",
+            str(SAMPLE_RATE),
+            "-ac",
+            str(CHANNELS),
+            "-c:a",
+            "pcm_s16le",
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
     )
     if result.returncode:
         raise AudioError(result.stderr.strip() or "FFmpeg ปรับความเร็วไม่สำเร็จ")
@@ -101,14 +135,28 @@ def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
         f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE}[out]"
     )
     filter_file.write_text(";\n".join(filters), encoding="utf-8")
-    args.extend(["-filter_complex_script", str(filter_file), "-map", "[out]", "-ac", "1", "-ar", str(SAMPLE_RATE),
-                 "-c:a", "pcm_s16le", str(wav_out)])
+    args.extend(
+        [
+            "-filter_complex_script",
+            str(filter_file),
+            "-map",
+            "[out]",
+            "-ac",
+            "1",
+            "-ar",
+            str(SAMPLE_RATE),
+            "-c:a",
+            "pcm_s16le",
+            str(wav_out),
+        ]
+    )
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
         raise AudioError(result.stderr.strip() or "FFmpeg ประกอบเสียงไม่สำเร็จ")
     result = subprocess.run(
         [binary, "-y", "-v", "error", "-i", str(wav_out), "-c:a", "libmp3lame", "-b:a", "192k", str(mp3_out)],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     if result.returncode:
         raise AudioError(result.stderr.strip() or "FFmpeg สร้าง MP3 ไม่สำเร็จ")
@@ -117,21 +165,34 @@ def assemble(job_dir: Path, cues: list[dict]) -> tuple[Path, Path, int]:
 
 def write_report(job_dir: Path, job: dict, output_duration_ms: int) -> None:
     overflow = [
-        {"position": cue["position"], "source_index": cue["source_index"], "text": cue["text"],
-         "slot_ms": cue["end_ms"] - cue["start_ms"], "audio_ms": cue["final_duration_ms"],
-         "speed_factor": cue["speed_factor"]}
-        for cue in job["cues"] if cue.get("final_duration_ms", 0) > cue["end_ms"] - cue["start_ms"] + 20
+        {
+            "position": cue["position"],
+            "source_index": cue["source_index"],
+            "text": cue["text"],
+            "slot_ms": cue["end_ms"] - cue["start_ms"],
+            "audio_ms": cue["final_duration_ms"],
+            "speed_factor": cue["speed_factor"],
+        }
+        for cue in job["cues"]
+        if cue.get("final_duration_ms", 0) > cue["end_ms"] - cue["start_ms"] + 20
     ]
     report = {
-        "job_id": job["id"], "source": job["filename"],
-        "voice_profile": job.get("voice_profile_name"), "model": job["model"],
-        "nfe_step": job.get("nfe_step"), "inference_speed": job.get("inference_speed"),
-        "output_duration_ms": output_duration_ms, "overflow_cues": overflow, "warnings": job["warnings"],
+        "job_id": job["id"],
+        "source": job["filename"],
+        "voice_profile": job.get("voice_profile_name"),
+        "model": job["model"],
+        "nfe_step": job.get("nfe_step"),
+        "inference_speed": job.get("inference_speed"),
+        "output_duration_ms": output_duration_ms,
+        "overflow_cues": overflow,
+        "warnings": job["warnings"],
     }
     (job_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = ["position,source_index,slot_ms,audio_ms,speed_factor,text"]
     for item in overflow:
         safe = item["text"].replace('"', '""')
-        lines.append(f'{item["position"]},{item["source_index"]},{item["slot_ms"]},{item["audio_ms"]},'
-                     f'{item["speed_factor"]:.4f},"{safe}"')
+        lines.append(
+            f"{item['position']},{item['source_index']},{item['slot_ms']},{item['audio_ms']},"
+            f'{item["speed_factor"]:.4f},"{safe}"'
+        )
     (job_dir / "report.csv").write_text("\ufeff" + "\n".join(lines), encoding="utf-8")

@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import threading
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 
-from . import db
+from ..core.config import CACHE_DIR, JOBS_DIR, MODEL_NAME, MODEL_REVISION
+from ..repositories import database as db
 from .audio import AudioError, assemble, fit_to_duration, wav_duration_ms, write_report
-from .config import CACHE_DIR, JOBS_DIR, MODEL_NAME, MODEL_REVISION
-from .inference_service import inference_service, read_model_status
+from .inference import inference_service, read_model_status
+
+logger = logging.getLogger(__name__)
 
 
 class JobWorker:
@@ -45,6 +47,7 @@ class JobWorker:
                     self._process_one(job_id)
                     continue
             except Exception as exc:
+                logger.exception("Job worker failed")
                 if job_id:
                     db.update_job(job_id, status="failed", error=f"Worker error: {exc}")
             self.wake_event.wait(1)
@@ -55,14 +58,18 @@ class JobWorker:
         with db.connect() as conn:
             conn.execute(
                 "UPDATE jobs SET status='queued',wait_reason=NULL,next_attempt_at=NULL,updated_at=? "
-                "WHERE status IN ('waiting_model','retrying') AND next_attempt_at<=?", (now, now)
+                "WHERE status IN ('waiting_model','retrying') AND next_attempt_at<=?",
+                (now, now),
             )
-            row = conn.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT id FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1"
+            ).fetchone()
             if not row:
                 return None
             changed = conn.execute(
                 "UPDATE jobs SET status='running',updated_at=?,started_at=COALESCE(started_at,?) "
-                "WHERE id=? AND status='queued'", (now, now, row["id"]),
+                "WHERE id=? AND status='queued'",
+                (now, now, row["id"]),
             ).rowcount
             return row["id"] if changed else None
 
@@ -84,15 +91,30 @@ class JobWorker:
             if model.get("state") == "error":
                 db.update_job(job_id, status="failed", error=model.get("error") or "โหลด JaiTTS ไม่สำเร็จ")
             else:
-                next_at = datetime.now(timezone.utc) + timedelta(seconds=5)
-                db.update_job(job_id, status="waiting_model", wait_reason="กำลังดาวน์โหลดหรือโหลด JaiTTS",
-                              next_attempt_at=next_at.isoformat())
+                next_at = datetime.now(UTC) + timedelta(seconds=5)
+                db.update_job(
+                    job_id,
+                    status="waiting_model",
+                    wait_reason="กำลังดาวน์โหลดหรือโหลด JaiTTS",
+                    next_attempt_at=next_at.isoformat(),
+                )
             return
 
-        cache_key = hashlib.sha256("\0".join((
-            MODEL_NAME, MODEL_REVISION, profile["audio_hash"], profile["transcript"], cue["text"],
-            str(cue["seed"]), str(job["nfe_step"]), "2.5", str(job["inference_speed"]),
-        )).encode("utf-8")).hexdigest()
+        cache_key = hashlib.sha256(
+            "\0".join(
+                (
+                    MODEL_NAME,
+                    MODEL_REVISION,
+                    profile["audio_hash"],
+                    profile["transcript"],
+                    cue["text"],
+                    str(cue["seed"]),
+                    str(job["nfe_step"]),
+                    "2.5",
+                    str(job["inference_speed"]),
+                )
+            ).encode("utf-8")
+        ).hexdigest()
         cached = db.cache_get(cache_key)
         raw_path = JOBS_DIR / job_id / "cues" / f"{cue['position']:05d}-raw.wav"
         final_path = JOBS_DIR / job_id / "cues" / f"{cue['position']:05d}.wav"
@@ -105,8 +127,13 @@ class JobWorker:
                 original_ms = int(cached["duration_ms"])
             else:
                 self.inference.generate(
-                    text=cue["text"], reference_audio=profile["audio_path"], reference_text=profile["transcript"],
-                    output_file=str(raw_path), nfe_step=job["nfe_step"], speed=job["inference_speed"], seed=cue["seed"],
+                    text=cue["text"],
+                    reference_audio=profile["audio_path"],
+                    reference_text=profile["transcript"],
+                    output_file=str(raw_path),
+                    nfe_step=job["nfe_step"],
+                    speed=job["inference_speed"],
+                    seed=cue["seed"],
                 )
                 original_ms = wav_duration_ms(raw_path)
                 cache_path = CACHE_DIR / f"{cache_key}.wav"
@@ -118,19 +145,30 @@ class JobWorker:
             warnings = json.loads(cue["warnings_json"])
             if overflow and "เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า" not in warnings:
                 warnings.append("เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า")
-            db.update_cue(cue["id"], status="completed", audio_path=str(final_path),
-                          original_duration_ms=original_ms, final_duration_ms=final_ms,
-                          speed_factor=speed_factor, warnings_json=json.dumps(warnings, ensure_ascii=False), error=None)
+            db.update_cue(
+                cue["id"],
+                status="completed",
+                audio_path=str(final_path),
+                original_duration_ms=original_ms,
+                final_duration_ms=final_ms,
+                speed_factor=speed_factor,
+                warnings_json=json.dumps(warnings, ensure_ascii=False),
+                error=None,
+            )
             current = db.get_job(job_id, include_cues=False)
             if current and current["status"] == "running":
                 db.update_job(job_id, status="queued", wait_reason=None, next_attempt_at=None)
         except (RuntimeError, TimeoutError, AudioError, OSError, ValueError) as exc:
             message = str(exc)
             if attempts < 3 and "out of memory" not in message.lower():
-                next_at = datetime.now(timezone.utc) + timedelta(seconds=10 * attempts)
+                next_at = datetime.now(UTC) + timedelta(seconds=10 * attempts)
                 db.update_cue(cue["id"], status="pending", attempts=attempts, error=message)
-                db.update_job(job_id, status="retrying", wait_reason=f"JaiTTS ขัดข้องชั่วคราว: {message}",
-                              next_attempt_at=next_at.isoformat())
+                db.update_job(
+                    job_id,
+                    status="retrying",
+                    wait_reason=f"JaiTTS ขัดข้องชั่วคราว: {message}",
+                    next_attempt_at=next_at.isoformat(),
+                )
             else:
                 db.update_cue(cue["id"], status="failed", attempts=attempts, error=message)
                 db.update_job(job_id, status="failed", error=f"Cue {cue['source_index']}: {message}")
@@ -143,10 +181,17 @@ class JobWorker:
             job_dir = JOBS_DIR / job_id
             _, _, duration = assemble(job_dir, job["cues"])
             refreshed = db.get_job(job_id)
+            if refreshed is None:
+                raise RuntimeError("ไม่พบงานหลังประกอบไฟล์เสียง")
             write_report(job_dir, refreshed, duration)
             has_warnings = bool(refreshed["warnings"]) or any(c["warnings"] for c in refreshed["cues"])
-            db.update_job(job_id, status="completed_with_warnings" if has_warnings else "completed",
-                          completed_at=db.utc_now(), error=None, wait_reason=None)
+            db.update_job(
+                job_id,
+                status="completed_with_warnings" if has_warnings else "completed",
+                completed_at=db.utc_now(),
+                error=None,
+                wait_reason=None,
+            )
         except Exception as exc:
             db.update_job(job_id, status="failed", error=f"ประกอบไฟล์เสียงไม่สำเร็จ: {exc}")
 

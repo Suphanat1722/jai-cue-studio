@@ -2,7 +2,7 @@
 
 โปรเจกต์นี้เริ่มจากปัญหาง่าย ๆ: subtitle มีเป็นพันบรรทัด แต่บริการ TTS แบบมีโควตาไปไม่ถึงปลายทาง ผมเลยทำ **JaiCue Studio** ให้แปลง SRT เป็นเสียงพากย์ไทยบนเครื่องตัวเอง ใช้เสียงอ้างอิงที่เราเลือก หยุดกลางทางได้ และกลับมาทำต่อโดยไม่เสียงานเดิม
 
-ระบบใช้ `JTS-AI/JaiTTS-F5TTS`, F5-TTS และ PyTorch ข้อมูล โปรไฟล์เสียง และผลลัพธ์ไม่ถูกส่งออกจากเครื่อง ยกเว้นการดาวน์โหลดโมเดลที่ยังไม่มีใน cache
+ระบบใช้ `JTS-AI/JaiTTS-F5TTS`, F5-TTS และ PyTorch ข้อมูล โปรไฟล์เสียง และผลลัพธ์ไม่ถูกส่งออกจากเครื่อง ตัว JaiTTS checkpoint โหลดจาก workspace เท่านั้น
 
 ## ความสามารถหลัก
 
@@ -22,16 +22,13 @@
 
 ## ติดตั้งและใช้งาน
 
-1. Clone หรือดาวน์โหลด source code โดยไม่ต้องนำ model weights, `data/` หรือ `.env` มาจาก repository อื่น
+1. Clone หรือดาวน์โหลด source code โดยไม่ต้องนำ model weights หรือ `data/` มาจาก repository อื่น
 2. ดับเบิลคลิก `setup.bat` หนึ่งครั้ง โปรแกรมจะสร้าง `.venv`, ติดตั้ง PyTorch CUDA 12.6 และ checkout `thonburian-tts` ที่ commit ซึ่งระบุแน่นอน
-3. คัดลอก `.env.example` เป็น `.env` เฉพาะเมื่อต้องตั้ง `HF_TOKEN` หรือพาธโมเดลเอง
+3. วาง `model.pt` และ `vocab.txt` ใน `models/JaiTTS-F5TTS/` หรือวาง Hugging Face snapshot cache ใน `models--JTS-AI--JaiTTS-F5TTS/snapshots/*`
 4. ดับเบิลคลิก `start.bat`
 5. เปิด [http://127.0.0.1:8766](http://127.0.0.1:8766)
-6. ระบบจะหาโมเดล local ใน `models--JTS-AI--JaiTTS-F5TTS/snapshots/*` ก่อน หากไม่พบจึงพยายามดาวน์โหลด JaiTTS และ vocab ลง `data/hf-cache`
 
-สามารถชี้ไปยังโฟลเดอร์ที่มี `model.pt` และ `vocab.txt` โดยตรงด้วย `JAI_TTS_MODEL_DIR=...` ใน `.env` ได้ ระบบยังต้องดาวน์โหลด Vocos ประมาณ 55 MB ครั้งแรก แต่หลังจากนั้นใช้ cache ในเครื่อง
-
-หากดาวน์โหลดตอบกลับ 401 ให้เพิ่ม `HF_TOKEN=...` แบบ read-only ลง `.env` แล้วเปิดแอปใหม่ ห้ามเผยแพร่ไฟล์ `.env`
+ระบบอาจดาวน์โหลด Vocos ประมาณ 55 MB ในการโหลดครั้งแรก จากนั้นจะใช้ cache ใน `data/hf-cache` โดยไม่ต้องใช้ token
 
 ## สร้างโปรไฟล์เสียง
 
@@ -44,12 +41,14 @@
 
 งาน โปรไฟล์เสียง cache และผลลัพธ์อยู่ใน `data/` ระบบบันทึกหลังจบทุก cue จึงปิดเครื่องแล้วกลับมาทำต่อได้ สำหรับฐานข้อมูลจาก Gemini backend รุ่นเดิม migration จะสำรอง SRT ไว้ใน `data/imports/` และตรวจ SHA-256 ก่อนลบเสียงเดิม
 
-โฟลเดอร์ `.env`, `.venv`, `data`, `vendor` และ model weights ถูกระบุใน `.gitignore` และไม่ควร commit เพราะอาจมี API token, เสียงบุคคล, subtitle ที่มีลิขสิทธิ์ หรือไฟล์ขนาดใหญ่
+โฟลเดอร์ `.venv`, `data`, `vendor` และ model weights ถูกระบุใน `.gitignore` และไม่ควร commit เพราะอาจมีเสียงบุคคล subtitle ที่มีลิขสิทธิ์ หรือไฟล์ขนาดใหญ่
 
 ## ทดสอบ
 
 ```powershell
-python -m pip install -r requirements-test.txt
+python -m pip install -e ".[dev]"
+python -m ruff check .
+python -m mypy app
 python -m pytest -q
 ```
 
@@ -57,11 +56,17 @@ python -m pytest -q
 
 ## โครงสร้าง repository
 
-- `app/` — FastAPI, worker, SQLite migration, audio pipeline และหน้าเว็บ
+- `app/api/` — FastAPI routers และ request validation
+- `app/core/` — configuration และ runtime paths
+- `app/repositories/` — SQLite persistence และ data migration
+- `app/services/` — inference, worker, audio pipeline และ SRT parser
+- `migrations/` — Alembic schema revisions
 - `tests/` — unit/integration tests ที่ไม่ต้องใช้ GPU
 - `setup.bat` — ติดตั้ง runtime และ checkout inference source ที่ pin commit
 - `start.bat` — เริ่มเว็บเซิร์ฟเวอร์บน localhost พอร์ต 8766
 - `.github/workflows/tests.yml` — รัน tests อัตโนมัติบน GitHub Actions
+
+อ่านภาพรวมการออกแบบที่ `docs/architecture.md` และแนวทางส่ง pull request ที่ `CONTRIBUTING.md`
 
 ## License
 

@@ -1,49 +1,240 @@
 <!doctype html>
 <html lang="th">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JaiCue Studio</title><link rel="stylesheet" href="/style.css"></head>
-<body>
-  <header class="topbar"><div class="brand"><span class="brand-mark">J</span><div><strong>JaiCue Studio</strong><small>Local Thai voice cloning</small></div></div><div id="health" class="health">กำลังตรวจโมเดล…</div></header>
-  <main>
-    <section class="hero"><p class="eyebrow">LOCAL · PRIVATE · NO QUOTA</p><h1>สร้างเสียงพากย์ไทย<br><em>ด้วยเสียงของคุณ</em></h1><p>โคลนเสียงจากตัวอย่างสั้น ๆ แล้วแปลง SRT เป็นเสียงบนเครื่องด้วย JaiTTS-F5TTS และ GPU ของคุณ</p></section>
-    <nav class="steps"><button class="step active" data-step="1"><b>01</b><span>ไฟล์ SRT</span></button><button class="step" data-step="2"><b>02</b><span>เสียงอ้างอิง</span></button><button class="step" data-step="3"><b>03</b><span>สร้างเสียง</span></button><button class="step" data-step="4"><b>04</b><span>ดาวน์โหลด</span></button></nav>
-    <div id="notice" class="notice hidden"></div>
-
-    <section id="panel-upload" class="panel active">
-      <div class="panel-heading"><div><p class="kicker">STEP 01</p><h2>เลือกไฟล์คำบรรยาย</h2></div><span>สูงสุด 10 MB</span></div>
-      <label id="dropzone" class="dropzone"><input id="srt-file" type="file" accept=".srt,application/x-subrip"><span class="upload-icon">↑</span><strong>วางไฟล์ .srt ที่นี่</strong><span>หรือคลิกเพื่อเลือกไฟล์จากเครื่อง</span></label>
-      <div class="recent"><h3>งานล่าสุด</h3><div id="job-list" class="job-list muted">กำลังโหลด…</div></div>
-    </section>
-
-    <section id="panel-voice" class="panel">
-      <div class="panel-heading"><div><p class="kicker">STEP 02</p><h2>เลือกเสียงอ้างอิง</h2></div><button id="show-profile-form" class="button ghost">+ เพิ่มเสียง</button></div>
-      <div class="job-summary" id="source-summary"></div>
-      <div id="profile-form" class="profile-form hidden">
-        <h3>สร้างโปรไฟล์เสียง</h3>
-        <div class="settings-grid two"><label class="field"><span>ชื่อโปรไฟล์</span><input id="profile-name" maxlength="80" placeholder="เช่น เสียงบรรยายหลัก"></label><label class="field"><span>ไฟล์เสียง 3–30 วินาที</span><input id="profile-file" type="file" accept=".wav,.mp3,.m4a,.flac,.ogg,audio/*"></label></div>
-        <label class="field"><span>ข้อความที่พูดในไฟล์อ้างอิง</span><textarea id="profile-transcript" rows="3" placeholder="กรอกให้ตรงกับเสียงทุกคำ"></textarea></label>
-        <p class="consent-note">ใช้เฉพาะเสียงของตนเองหรือเสียงที่ได้รับอนุญาต การเลียนเสียงโดยไม่ได้รับความยินยอมอาจละเมิดสิทธิ์ของผู้อื่น</p>
-        <div class="actions"><button id="cancel-profile" class="button ghost">ยกเลิก</button><button id="save-profile" class="button dark">บันทึกโปรไฟล์</button></div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>JaiCue Studio</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">J</span>
+        <div>
+          <strong>JaiCue Studio</strong><small>Local Thai voice cloning</small>
+        </div>
       </div>
-      <div id="profile-grid" class="voice-grid"></div>
-      <div class="settings-grid two">
-        <label class="field"><span>คุณภาพ</span><select id="nfe"><option value="32">คุณภาพ · 32 steps</option><option value="16">เร็ว · 16 steps</option></select></label>
-        <label class="field"><span>ความเร็วพื้นฐาน</span><input id="speed" type="number" min="0.5" max="2" step="0.05" value="1.0"></label>
-      </div>
-      <div class="actions"><button class="button ghost" data-go="1">ย้อนกลับ</button><button id="start" class="button primary">เริ่มสร้างเสียง</button></div>
-    </section>
+      <div id="health" class="health">กำลังตรวจโมเดล…</div>
+    </header>
+    <main>
+      <section class="hero">
+        <p class="eyebrow">LOCAL · PRIVATE · NO QUOTA</p>
+        <h1>สร้างเสียงพากย์ไทย<br /><em>ด้วยเสียงของคุณ</em></h1>
+        <p>
+          โคลนเสียงจากตัวอย่างสั้น ๆ แล้วแปลง SRT เป็นเสียงบนเครื่องด้วย
+          JaiTTS-F5TTS และ GPU ของคุณ
+        </p>
+      </section>
+      <nav class="steps">
+        <button class="step active" data-step="1">
+          <b>01</b><span>ไฟล์ SRT</span></button
+        ><button class="step" data-step="2">
+          <b>02</b><span>เสียงอ้างอิง</span></button
+        ><button class="step" data-step="3">
+          <b>03</b><span>สร้างเสียง</span></button
+        ><button class="step" data-step="4">
+          <b>04</b><span>ดาวน์โหลด</span>
+        </button>
+      </nav>
+      <div id="notice" class="notice hidden"></div>
 
-    <section id="panel-progress" class="panel">
-      <div class="panel-heading"><div><p class="kicker">STEP 03</p><h2>กำลังสร้างเสียงในเครื่อง</h2></div><span id="status-badge" class="badge">—</span></div>
-      <div class="progress-card"><div class="progress-top"><strong id="progress-label">0 / 0 cue</strong><span id="progress-percent">0%</span></div><div class="track"><div id="progress-bar"></div></div><p id="wait-reason" class="muted"></p></div>
-      <div class="stats"><div><span>อุปกรณ์</span><strong id="device">—</strong></div><div><span>คุณภาพ</span><strong id="quality">—</strong></div><div><span>โปรไฟล์เสียง</span><strong id="chosen-profile">—</strong></div></div>
-      <div class="actions"><button id="pause" class="button ghost">หยุดชั่วคราว</button><button id="resume" class="button primary hidden">ทำต่อ</button><button id="cancel" class="button danger">ยกเลิก</button></div>
-      <div class="cue-wrap"><table><thead><tr><th>#</th><th>เวลา</th><th>ข้อความ</th><th>สถานะ</th></tr></thead><tbody id="cue-table"></tbody></table></div>
-    </section>
+      <section id="panel-upload" class="panel active">
+        <div class="panel-heading">
+          <div>
+            <p class="kicker">STEP 01</p>
+            <h2>เลือกไฟล์คำบรรยาย</h2>
+          </div>
+          <span>สูงสุด 10 MB</span>
+        </div>
+        <label id="dropzone" class="dropzone"
+          ><input
+            id="srt-file"
+            type="file"
+            accept=".srt,application/x-subrip"
+          /><span class="upload-icon">↑</span
+          ><strong>วางไฟล์ .srt ที่นี่</strong
+          ><span>หรือคลิกเพื่อเลือกไฟล์จากเครื่อง</span></label
+        >
+        <div class="recent">
+          <h3>งานล่าสุด</h3>
+          <div id="job-list" class="job-list muted">กำลังโหลด…</div>
+        </div>
+      </section>
 
-    <section id="panel-output" class="panel"><div class="finish-mark">✓</div><p class="kicker">COMPLETE</p><h2>ไฟล์เสียงพร้อมแล้ว</h2><p id="finish-copy" class="muted"></p><div class="downloads"><a id="download-wav" class="download"><b>WAV</b><span>Master · 24 kHz PCM</span></a><a id="download-mp3" class="download"><b>MP3</b><span>พร้อมใช้งาน · 192 kbps</span></a></div><div class="actions center"><a id="download-report" class="button ghost">รายงาน JSON</a><button id="new-job" class="button primary">สร้างงานใหม่</button></div></section>
+      <section id="panel-voice" class="panel">
+        <div class="panel-heading">
+          <div>
+            <p class="kicker">STEP 02</p>
+            <h2>เลือกเสียงอ้างอิง</h2>
+          </div>
+          <button id="show-profile-form" class="button ghost">
+            + เพิ่มเสียง
+          </button>
+        </div>
+        <div class="job-summary" id="source-summary"></div>
+        <div id="profile-form" class="profile-form hidden">
+          <h3>สร้างโปรไฟล์เสียง</h3>
+          <div class="settings-grid two">
+            <label class="field"
+              ><span>ชื่อโปรไฟล์</span
+              ><input
+                id="profile-name"
+                maxlength="80"
+                placeholder="เช่น เสียงบรรยายหลัก" /></label
+            ><label class="field"
+              ><span>ไฟล์เสียง 3–30 วินาที</span
+              ><input
+                id="profile-file"
+                type="file"
+                accept=".wav,.mp3,.m4a,.flac,.ogg,audio/*"
+            /></label>
+          </div>
+          <label class="field"
+            ><span>ข้อความที่พูดในไฟล์อ้างอิง</span
+            ><textarea
+              id="profile-transcript"
+              rows="3"
+              placeholder="กรอกให้ตรงกับเสียงทุกคำ"
+            ></textarea>
+          </label>
+          <p class="consent-note">
+            ใช้เฉพาะเสียงของตนเองหรือเสียงที่ได้รับอนุญาต
+            การเลียนเสียงโดยไม่ได้รับความยินยอมอาจละเมิดสิทธิ์ของผู้อื่น
+          </p>
+          <div class="actions">
+            <button id="cancel-profile" class="button ghost">ยกเลิก</button
+            ><button id="save-profile" class="button dark">
+              บันทึกโปรไฟล์
+            </button>
+          </div>
+        </div>
+        <div id="profile-grid" class="voice-grid"></div>
+        <div class="settings-grid two">
+          <label class="field"
+            ><span>คุณภาพ</span
+            ><select id="nfe">
+              <option value="32">คุณภาพ · 32 steps</option>
+              <option value="16">เร็ว · 16 steps</option>
+            </select></label
+          >
+          <label class="field"
+            ><span>ความเร็วพื้นฐาน</span
+            ><input
+              id="speed"
+              type="number"
+              min="0.5"
+              max="2"
+              step="0.05"
+              value="1.0"
+          /></label>
+        </div>
+        <div class="actions">
+          <button class="button ghost" data-go="1">ย้อนกลับ</button
+          ><button id="start" class="button primary">เริ่มสร้างเสียง</button>
+        </div>
+      </section>
 
-    <section class="panel settings-panel"><div class="panel-heading"><div><p class="kicker">LOCAL ENGINE</p><h2>สถานะ JaiTTS</h2></div><span>JTS-AI/JaiTTS-F5TTS</span></div><div id="model-detail" class="model-detail">กำลังตรวจสอบ…</div><div class="settings-grid"><label class="field"><span>ค่าเริ่มต้น NFE</span><select id="setting-nfe"><option value="32">32 steps</option><option value="16">16 steps</option></select></label><label class="field"><span>ความเร็วเริ่มต้น</span><input id="setting-speed" type="number" min="0.5" max="2" step="0.05"></label><label class="check-field"><input id="allow-cpu" type="checkbox"><span>อนุญาต CPU fallback</span></label></div><button id="save-settings" class="button dark">บันทึกการตั้งค่า</button><p class="license-note">Research prototype · CC BY-NC 4.0 · สำหรับการใช้งานส่วนตัวและวิจัยที่ไม่ใช่เชิงพาณิชย์</p></section>
-  </main>
-  <footer>JaiCue Studio · ประมวลผลในเครื่อง · ไม่มี API key และไม่มีโควตารายวัน</footer>
-  <script src="/app.js"></script>
-</body></html>
+      <section id="panel-progress" class="panel">
+        <div class="panel-heading">
+          <div>
+            <p class="kicker">STEP 03</p>
+            <h2>กำลังสร้างเสียงในเครื่อง</h2>
+          </div>
+          <span id="status-badge" class="badge">—</span>
+        </div>
+        <div class="progress-card">
+          <div class="progress-top">
+            <strong id="progress-label">0 / 0 cue</strong
+            ><span id="progress-percent">0%</span>
+          </div>
+          <div class="track"><div id="progress-bar"></div></div>
+          <p id="wait-reason" class="muted"></p>
+        </div>
+        <div class="stats">
+          <div><span>อุปกรณ์</span><strong id="device">—</strong></div>
+          <div><span>คุณภาพ</span><strong id="quality">—</strong></div>
+          <div>
+            <span>โปรไฟล์เสียง</span><strong id="chosen-profile">—</strong>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="pause" class="button ghost">หยุดชั่วคราว</button
+          ><button id="resume" class="button primary hidden">ทำต่อ</button
+          ><button id="cancel" class="button danger">ยกเลิก</button>
+        </div>
+        <div class="cue-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>เวลา</th>
+                <th>ข้อความ</th>
+                <th>สถานะ</th>
+              </tr>
+            </thead>
+            <tbody id="cue-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-output" class="panel">
+        <div class="finish-mark">✓</div>
+        <p class="kicker">COMPLETE</p>
+        <h2>ไฟล์เสียงพร้อมแล้ว</h2>
+        <p id="finish-copy" class="muted"></p>
+        <div class="downloads">
+          <a id="download-wav" class="download"
+            ><b>WAV</b><span>Master · 24 kHz PCM</span></a
+          ><a id="download-mp3" class="download"
+            ><b>MP3</b><span>พร้อมใช้งาน · 192 kbps</span></a
+          >
+        </div>
+        <div class="actions center">
+          <a id="download-report" class="button ghost">รายงาน JSON</a
+          ><button id="new-job" class="button primary">สร้างงานใหม่</button>
+        </div>
+      </section>
+
+      <section class="panel settings-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="kicker">LOCAL ENGINE</p>
+            <h2>สถานะ JaiTTS</h2>
+          </div>
+          <span>JTS-AI/JaiTTS-F5TTS</span>
+        </div>
+        <div id="model-detail" class="model-detail">กำลังตรวจสอบ…</div>
+        <div class="settings-grid">
+          <label class="field"
+            ><span>ค่าเริ่มต้น NFE</span
+            ><select id="setting-nfe">
+              <option value="32">32 steps</option>
+              <option value="16">16 steps</option>
+            </select></label
+          ><label class="field"
+            ><span>ความเร็วเริ่มต้น</span
+            ><input
+              id="setting-speed"
+              type="number"
+              min="0.5"
+              max="2"
+              step="0.05" /></label
+          ><label class="check-field"
+            ><input id="allow-cpu" type="checkbox" /><span
+              >อนุญาต CPU fallback</span
+            ></label
+          >
+        </div>
+        <button id="save-settings" class="button dark">บันทึกการตั้งค่า</button>
+        <p class="license-note">
+          Research prototype · CC BY-NC 4.0 ·
+          สำหรับการใช้งานส่วนตัวและวิจัยที่ไม่ใช่เชิงพาณิชย์
+        </p>
+      </section>
+    </main>
+    <footer>
+      JaiCue Studio · ประมวลผลในเครื่อง · ไม่มี API key และไม่มีโควตารายวัน
+    </footer>
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,28 @@
+# Architecture
+
+JaiCue Studio เป็น local-first single-user application ตัว FastAPI, SQLite และ inference process ทำงานในเครื่องเดียวกัน
+
+## Packages
+
+- `app/api` — HTTP routing, request validation และ response files
+- `app/core` — paths, constants และ runtime configuration
+- `app/repositories` — SQLite access และ data migrations
+- `app/services` — SRT parsing, audio processing, queue worker และ model inference
+- `app/static` — dependency-free browser interface
+- `migrations` — Alembic schema history
+
+## Runtime flow
+
+1. FastAPI เริ่มระบบและอัปเกรด SQLite schema
+2. inference process โหลด JaiTTS และ Vocos บน CUDA หรือ CPU หนึ่งครั้ง
+3. queue worker claim งานครั้งละหนึ่งงานและสร้างเสียงทีละ cue
+4. หลัง cue สำเร็จ ระบบบันทึก cache และ SQLite ก่อนเริ่ม cue ถัดไป
+5. เมื่อครบทุก cue FFmpeg จะวางเสียงบน timeline, mix ช่วงซ้อน และส่งออก WAV/MP3
+
+## Persistence boundaries
+
+`data/` เป็น runtime state และไม่อยู่ใน Git งานแต่ละงานมี UUID directory ของตัวเอง ส่วน `audio_cache` ใน SQLite เป็นดัชนีไปยัง WAV ที่สร้างแล้ว การ resume จึงต้องรักษาทั้งฐานข้อมูลและ `data/cache` ไว้คู่กัน
+
+## Model boundary
+
+JaiTTS weights ไม่รวมอยู่ใน repository ระบบค้นหา `model.pt` และ `vocab.txt` จาก `models/JaiTTS-F5TTS` หรือรูปแบบ Hugging Face cache ที่วางใน workspace เท่านั้น ส่วน Vocos ถูก cache แยกใน `data/hf-cache`

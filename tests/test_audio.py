@@ -1,14 +1,16 @@
 import math
 import struct
-from pathlib import Path
 
-from app.audio import assemble, fit_to_duration, normalize_reference, wav_duration_ms, write_pcm_wav
-from app.config import SAMPLE_RATE
+from app.core.config import SAMPLE_RATE
+from app.services.audio import assemble, fit_to_duration, normalize_reference, write_pcm_wav
 
 
 def tone(duration_ms: int, frequency: int = 440) -> bytes:
     frames = int(SAMPLE_RATE * duration_ms / 1000)
-    return b"".join(struct.pack("<h", int(5000 * math.sin(2 * math.pi * frequency * i / SAMPLE_RATE))) for i in range(frames))
+    return b"".join(
+        struct.pack("<h", int(5000 * math.sin(2 * math.pi * frequency * i / SAMPLE_RATE)))
+        for i in range(frames)
+    )
 
 
 def test_write_and_fit_audio(tmp_path):

@@ -1,3 +1,5 @@
+"""Strict SRT parsing and validation."""
+
 from __future__ import annotations
 
 import re
@@ -48,7 +50,7 @@ def decode_srt(data: bytes) -> tuple[str, str]:
     except UnicodeDecodeError:
         match = from_bytes(data).best()
         if match is None or match.encoding is None:
-            raise SrtValidationError("ไม่สามารถตรวจหา encoding ของไฟล์ได้")
+            raise SrtValidationError("ไม่สามารถตรวจหา encoding ของไฟล์ได้") from None
         return str(match), match.encoding
 
 

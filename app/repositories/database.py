@@ -6,18 +6,20 @@ import shutil
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
 
-from .config import CACHE_DIR, DB_PATH, IMPORTS_DIR, JOBS_DIR, MODEL_NAME, ensure_directories
+from alembic.config import Config
+
+from ..core.config import CACHE_DIR, DB_PATH, IMPORTS_DIR, JOBS_DIR, MODEL_NAME, ROOT, ensure_directories
 
 _lock = threading.RLock()
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 @contextmanager
@@ -44,7 +46,48 @@ def _add_column(conn: sqlite3.Connection, table: str, definition: str) -> None:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
 
 
+def _alembic_configuration() -> Config:
+    configuration = Config(str(ROOT / "alembic.ini"))
+    configuration.set_main_option("script_location", str(ROOT / "migrations"))
+    configuration.set_main_option("sqlalchemy.url", f"sqlite:///{DB_PATH.as_posix()}")
+    return configuration
+
+
+def _has_table(table: str) -> bool:
+    if not DB_PATH.is_file():
+        return False
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        return (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            is not None
+        )
+    finally:
+        connection.close()
+
+
+def _run_alembic() -> None:
+    """Stamp databases created before Alembic, then apply all future revisions."""
+    from alembic import command
+
+    configuration = _alembic_configuration()
+    with connect() as conn:
+        tracked = "alembic_version" in {
+            row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    if not tracked:
+        command.stamp(configuration, "head")
+    command.upgrade(configuration, "head")
+
+
 def init_db(run_legacy_migration: bool = True) -> None:
+    if not _has_table("jobs"):
+        from alembic import command
+
+        ensure_directories()
+        command.upgrade(_alembic_configuration(), "head")
     with connect() as conn:
         conn.executescript(
             """
@@ -80,14 +123,17 @@ def init_db(run_legacy_migration: bool = True) -> None:
             """
         )
         for definition in (
-            "voice_profile_id TEXT REFERENCES voice_profiles(id)", "nfe_step INTEGER NOT NULL DEFAULT 32",
-            "inference_speed REAL NOT NULL DEFAULT 1.0", "seed INTEGER NOT NULL DEFAULT 0",
+            "voice_profile_id TEXT REFERENCES voice_profiles(id)",
+            "nfe_step INTEGER NOT NULL DEFAULT 32",
+            "inference_speed REAL NOT NULL DEFAULT 1.0",
+            "seed INTEGER NOT NULL DEFAULT 0",
             "engine TEXT NOT NULL DEFAULT 'jaitts'",
         ):
             _add_column(conn, "jobs", definition)
         _add_column(conn, "cues", "seed INTEGER NOT NULL DEFAULT 0")
         for definition in (
-            "nfe_step INTEGER NOT NULL DEFAULT 32", "inference_speed REAL NOT NULL DEFAULT 1.0",
+            "nfe_step INTEGER NOT NULL DEFAULT 32",
+            "inference_speed REAL NOT NULL DEFAULT 1.0",
             "allow_cpu INTEGER NOT NULL DEFAULT 1",
         ):
             _add_column(conn, "settings", definition)
@@ -96,13 +142,14 @@ def init_db(run_legacy_migration: bool = True) -> None:
             "UPDATE jobs SET status='queued',wait_reason='กู้คืนงานหลังเปิดโปรแกรมใหม่',next_attempt_at=NULL "
             "WHERE engine='jaitts' AND status IN ('running','retrying','waiting_model')"
         )
+    _run_alembic()
     if run_legacy_migration:
         migrate_gemini_jobs()
         cleanup_legacy_cache()
 
 
 def migrate_gemini_jobs() -> list[dict]:
-    from .srt_parser import parse_srt
+    from ..services.srt import parse_srt
 
     with connect() as conn:
         if conn.execute("SELECT 1 FROM migrations WHERE name='gemini_to_jaitts_v1'").fetchone():
@@ -133,10 +180,14 @@ def migrate_gemini_jobs() -> list[dict]:
         old_dir = (JOBS_DIR / old_id).resolve()
         if old_dir.is_dir() and old_dir.is_relative_to(JOBS_DIR.resolve()):
             shutil.rmtree(old_dir)
-        migrated.append({"old_job_id": old_id, "new_job_id": new_id, "source_backup": str(backup), "sha256": digest})
+        migrated.append(
+            {"old_job_id": old_id, "new_job_id": new_id, "source_backup": str(backup), "sha256": digest}
+        )
     with connect() as conn:
-        conn.execute("INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
-                     ("gemini_to_jaitts_v1", utc_now(), json.dumps(migrated, ensure_ascii=False)))
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            ("gemini_to_jaitts_v1", utc_now(), json.dumps(migrated, ensure_ascii=False)),
+        )
     return migrated
 
 
@@ -144,11 +195,19 @@ def cleanup_legacy_cache() -> None:
     with connect() as conn:
         if conn.execute("SELECT 1 FROM migrations WHERE name='gemini_cache_cleanup_v1'").fetchone():
             return
-        migrated = conn.execute("SELECT details_json FROM migrations WHERE name='gemini_to_jaitts_v1'").fetchone()
-        paths = [row["path"] for row in conn.execute("SELECT path FROM audio_cache").fetchall()] if migrated else []
+        migrated = conn.execute(
+            "SELECT details_json FROM migrations WHERE name='gemini_to_jaitts_v1'"
+        ).fetchone()
+        paths = (
+            [row["path"] for row in conn.execute("SELECT path FROM audio_cache").fetchall()]
+            if migrated
+            else []
+        )
         conn.execute("DELETE FROM audio_cache")
-        conn.execute("INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
-                     ("gemini_cache_cleanup_v1", utc_now(), json.dumps({"removed_entries": len(paths)})))
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            ("gemini_cache_cleanup_v1", utc_now(), json.dumps({"removed_entries": len(paths)})),
+        )
     cache_root = CACHE_DIR.resolve()
     for value in paths:
         path = Path(value).resolve()
@@ -160,28 +219,53 @@ def row_dict(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row else None
 
 
-def create_job(job_id: str, filename: str, encoding: str, model: str, warnings: list[str], cues: list) -> None:
+def create_job(
+    job_id: str, filename: str, encoding: str, model: str, warnings: list[str], cues: list
+) -> None:
     now = utc_now()
     seed = int.from_bytes(uuid.uuid4().bytes[:4], "big") & 0x7FFFFFFF
     with connect() as conn:
         conn.execute(
             "INSERT INTO jobs(id,filename,encoding,model,status,warnings_json,created_at,updated_at,seed,engine) "
             "VALUES(?,?,?,?,?,?,?,?,?,'jaitts')",
-            (job_id, filename, encoding, model, "draft", json.dumps(warnings, ensure_ascii=False), now, now, seed),
+            (
+                job_id,
+                filename,
+                encoding,
+                model,
+                "draft",
+                json.dumps(warnings, ensure_ascii=False),
+                now,
+                now,
+                seed,
+            ),
         )
         conn.executemany(
             "INSERT INTO cues(job_id,position,source_index,start_ms,end_ms,text,warnings_json,seed) VALUES(?,?,?,?,?,?,?,?)",
-            [(job_id, c.position, c.source_index, c.start_ms, c.end_ms, c.text,
-              json.dumps(c.warnings, ensure_ascii=False), (seed + c.position) & 0x7FFFFFFF) for c in cues],
+            [
+                (
+                    job_id,
+                    c.position,
+                    c.source_index,
+                    c.start_ms,
+                    c.end_ms,
+                    c.text,
+                    json.dumps(c.warnings, ensure_ascii=False),
+                    (seed + c.position) & 0x7FFFFFFF,
+                )
+                for c in cues
+            ],
         )
 
 
 def get_job(job_id: str, include_cues: bool = True) -> dict | None:
     with connect() as conn:
-        job = row_dict(conn.execute(
-            "SELECT j.*,v.name voice_profile_name FROM jobs j LEFT JOIN voice_profiles v ON v.id=j.voice_profile_id WHERE j.id=?",
-            (job_id,),
-        ).fetchone())
+        job = row_dict(
+            conn.execute(
+                "SELECT j.*,v.name voice_profile_name FROM jobs j LEFT JOIN voice_profiles v ON v.id=j.voice_profile_id WHERE j.id=?",
+                (job_id,),
+            ).fetchone()
+        )
         if not job:
             return None
         job["warnings"] = json.loads(job.pop("warnings_json"))
@@ -192,7 +276,9 @@ def get_job(job_id: str, include_cues: bool = True) -> dict | None:
                 cue = dict(row)
                 cue["warnings"] = json.loads(cue.pop("warnings_json"))
                 job["cues"].append(cue)
-        counts = conn.execute("SELECT status,COUNT(*) count FROM cues WHERE job_id=? GROUP BY status", (job_id,)).fetchall()
+        counts = conn.execute(
+            "SELECT status,COUNT(*) count FROM cues WHERE job_id=? GROUP BY status", (job_id,)
+        ).fetchall()
         job["counts"] = {r["status"]: r["count"] for r in counts}
         job["total_cues"] = sum(job["counts"].values())
         job["completed_cues"] = job["counts"].get("completed", 0)
@@ -216,46 +302,85 @@ def list_jobs() -> list[dict]:
 
 
 def update_job(job_id: str, **fields) -> None:
-    allowed = {"voice_profile_id", "nfe_step", "inference_speed", "status", "error", "wait_reason",
-               "next_attempt_at", "started_at", "completed_at"}
+    allowed = {
+        "voice_profile_id",
+        "nfe_step",
+        "inference_speed",
+        "status",
+        "error",
+        "wait_reason",
+        "next_attempt_at",
+        "started_at",
+        "completed_at",
+    }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
         return
     values["updated_at"] = utc_now()
     with connect() as conn:
-        conn.execute(f"UPDATE jobs SET {','.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), job_id))
+        conn.execute(
+            f"UPDATE jobs SET {','.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), job_id)
+        )
 
 
 def next_cue(job_id: str) -> dict | None:
     with connect() as conn:
-        return row_dict(conn.execute(
-            "SELECT * FROM cues WHERE job_id=? AND status IN ('pending','failed') ORDER BY position LIMIT 1", (job_id,)
-        ).fetchone())
+        return row_dict(
+            conn.execute(
+                "SELECT * FROM cues WHERE job_id=? AND status IN ('pending','failed') ORDER BY position LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        )
 
 
 def update_cue(cue_id: int, **fields) -> None:
-    allowed = {"status", "warnings_json", "audio_path", "original_duration_ms", "final_duration_ms",
-               "speed_factor", "attempts", "error"}
+    allowed = {
+        "status",
+        "warnings_json",
+        "audio_path",
+        "original_duration_ms",
+        "final_duration_ms",
+        "speed_factor",
+        "attempts",
+        "error",
+    }
     values = {k: v for k, v in fields.items() if k in allowed}
     if values:
         with connect() as conn:
-            conn.execute(f"UPDATE cues SET {','.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), cue_id))
+            conn.execute(
+                f"UPDATE cues SET {','.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), cue_id)
+            )
 
 
 def reset_failed_cues(job_id: str) -> None:
     with connect() as conn:
-        conn.execute("UPDATE cues SET status='pending',error=NULL WHERE job_id=? AND status='failed'", (job_id,))
+        conn.execute(
+            "UPDATE cues SET status='pending',error=NULL WHERE job_id=? AND status='failed'", (job_id,)
+        )
 
 
-def create_voice_profile(profile_id: str, name: str, transcript: str, path: str, digest: str,
-                         duration_ms: int, warnings: list[str]) -> dict:
+def create_voice_profile(
+    profile_id: str, name: str, transcript: str, path: str, digest: str, duration_ms: int, warnings: list[str]
+) -> dict:
     with connect() as conn:
         conn.execute(
             "INSERT INTO voice_profiles(id,name,transcript,audio_path,audio_hash,duration_ms,warnings_json,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (profile_id, name, transcript, path, digest, duration_ms, json.dumps(warnings, ensure_ascii=False), utc_now()),
+            (
+                profile_id,
+                name,
+                transcript,
+                path,
+                digest,
+                duration_ms,
+                json.dumps(warnings, ensure_ascii=False),
+                utc_now(),
+            ),
         )
-    return get_voice_profile(profile_id)
+    profile = get_voice_profile(profile_id)
+    if profile is None:
+        raise RuntimeError("สร้างโปรไฟล์เสียงแล้วแต่ไม่สามารถอ่านข้อมูลกลับได้")
+    return profile
 
 
 def get_voice_profile(profile_id: str) -> dict | None:
@@ -279,7 +404,9 @@ def list_voice_profiles() -> list[dict]:
 
 def delete_voice_profile(profile_id: str) -> str | None:
     with connect() as conn:
-        used = conn.execute("SELECT COUNT(*) count FROM jobs WHERE voice_profile_id=?", (profile_id,)).fetchone()["count"]
+        used = conn.execute(
+            "SELECT COUNT(*) count FROM jobs WHERE voice_profile_id=?", (profile_id,)
+        ).fetchone()["count"]
         if used:
             raise ValueError("โปรไฟล์นี้ถูกใช้อยู่ในงาน จึงยังลบไม่ได้")
         row = conn.execute("SELECT audio_path FROM voice_profiles WHERE id=?", (profile_id,)).fetchone()
@@ -299,8 +426,10 @@ def get_settings() -> dict:
 
 def save_settings(nfe_step: int, inference_speed: float, allow_cpu: bool) -> dict:
     with connect() as conn:
-        conn.execute("UPDATE settings SET nfe_step=?,inference_speed=?,allow_cpu=? WHERE id=1",
-                     (nfe_step, inference_speed, int(allow_cpu)))
+        conn.execute(
+            "UPDATE settings SET nfe_step=?,inference_speed=?,allow_cpu=? WHERE id=1",
+            (nfe_step, inference_speed, int(allow_cpu)),
+        )
     return get_settings()
 
 
@@ -312,5 +441,7 @@ def cache_get(cache_key: str) -> dict | None:
 
 def cache_put(cache_key: str, path: str, duration_ms: int) -> None:
     with connect() as conn:
-        conn.execute("INSERT OR REPLACE INTO audio_cache(cache_key,path,duration_ms,created_at) VALUES(?,?,?,?)",
-                     (cache_key, path, duration_ms, utc_now()))
+        conn.execute(
+            "INSERT OR REPLACE INTO audio_cache(cache_key,path,duration_ms,created_at) VALUES(?,?,?,?)",
+            (cache_key, path, duration_ms, utc_now()),
+        )

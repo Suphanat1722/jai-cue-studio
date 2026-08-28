@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import db
+from app.repositories import database as db
 
 
 @pytest.fixture(autouse=True)

@@ -1,12 +1,20 @@
 import hashlib
 from pathlib import Path
 
-from app import db
+from app.repositories import database as db
+
+
+def test_database_is_tracked_by_alembic(isolated_db):
+    with db.connect() as conn:
+        revision = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+    assert revision == "20260828_0001"
 
 
 def test_gemini_migration_preserves_source_and_resets_job(isolated_db, monkeypatch, tmp_path):
     jobs, imports, cache = tmp_path / "jobs", tmp_path / "imports", tmp_path / "cache"
-    jobs.mkdir(); imports.mkdir(); cache.mkdir()
+    jobs.mkdir()
+    imports.mkdir()
+    cache.mkdir()
     monkeypatch.setattr(db, "JOBS_DIR", jobs)
     monkeypatch.setattr(db, "IMPORTS_DIR", imports)
     monkeypatch.setattr(db, "CACHE_DIR", cache)
@@ -16,10 +24,20 @@ def test_gemini_migration_preserves_source_and_resets_job(isolated_db, monkeypat
     old_dir.mkdir()
     (old_dir / "source.srt").write_bytes(raw)
     with db.connect() as conn:
-        conn.execute("INSERT INTO jobs(id,filename,encoding,model,status,warnings_json,created_at,updated_at,engine) "
-                     "VALUES(?,?,?,?,?,'[]',?,?,?)",
-                     (old_id, "source.srt", "utf-8", "gemini-2.5-flash-preview-tts", "failed",
-                      db.utc_now(), db.utc_now(), "gemini"))
+        conn.execute(
+            "INSERT INTO jobs(id,filename,encoding,model,status,warnings_json,created_at,updated_at,engine) "
+            "VALUES(?,?,?,?,?,'[]',?,?,?)",
+            (
+                old_id,
+                "source.srt",
+                "utf-8",
+                "gemini-2.5-flash-preview-tts",
+                "failed",
+                db.utc_now(),
+                db.utc_now(),
+                "gemini",
+            ),
+        )
     migrated = db.migrate_gemini_jobs()
     assert len(migrated) == 1
     backup = Path(migrated[0]["source_backup"])
