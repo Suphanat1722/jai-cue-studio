@@ -4,6 +4,8 @@ import random
 from pathlib import Path
 from typing import Any
 
+GENERATION_END_MARGIN_SECONDS = 0.25
+
 
 def count_spoken_characters(text: str) -> int:
     """Count Unicode characters instead of UTF-8 bytes for mixed-script speech timing."""
@@ -41,6 +43,7 @@ def estimate_total_duration_seconds(
     generated_duration_seconds = (
         reference_duration_seconds * generated_units / reference_units / speech_speed * duration_multiplier
     )
+    generated_duration_seconds += GENERATION_END_MARGIN_SECONDS / speech_speed
     return reference_duration_seconds + generated_duration_seconds
 
 

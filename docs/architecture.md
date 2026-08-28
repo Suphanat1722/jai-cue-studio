@@ -30,6 +30,8 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 
 ระบบปิด `clip_short` ของ FlowTTS เพราะการตัดเสียงโดยไม่ตัด transcript ที่ผู้ใช้กรอกให้ตรงกันจะทำให้อัตราพูดที่ประมาณได้เร็วเกินจริง Reference ที่ normalize แล้วจึงถูกเก็บครบทั้งเสียงและข้อความตลอด inference
 
+ตัวประมาณ duration เพิ่ม articulation margin 250 ms หลังเวลาที่คำนวณตามสัดส่วนตัวอักษร โดยหารตาม speech speed เดียวกัน เพื่อให้คำสั้นมีพื้นที่ปิดพยางค์ครบโดยไม่แก้ waveform ภายหลัง
+
 ## Model boundary
 
 JaiTTS weights ไม่รวมอยู่ใน repository ระบบค้นหา `model.pt` และ `vocab.txt` จาก `models/JaiTTS-F5TTS` หรือรูปแบบ Hugging Face cache ที่วางใน workspace เท่านั้น ส่วน Vocos ถูก cache แยกใน `data/hf-cache`

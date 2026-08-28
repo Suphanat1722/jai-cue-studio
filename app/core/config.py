@@ -54,7 +54,7 @@ SAMPLE_RATE = 24_000
 SAMPLE_WIDTH = 2
 CHANNELS = 1
 MAX_SPEED = 1.25
-CACHE_FORMAT_REVISION = "jaitts-matched-reference-transcript-v4"
+CACHE_FORMAT_REVISION = "jaitts-articulation-margin-v5"
 GENERATION_DURATION_MULTIPLIERS = (1.10, 1.35, 1.65)
 ALLOWED_REFERENCE_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg"}
 

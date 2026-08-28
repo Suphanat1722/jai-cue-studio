@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from app.services.speech_generation import count_spoken_characters, generate_speech
+from app.services.speech_generation import (
+    GENERATION_END_MARGIN_SECONDS,
+    count_spoken_characters,
+    generate_speech,
+)
 
 
 def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monkeypatch, tmp_path):
@@ -92,7 +96,11 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
         duration_multiplier=1.0,
     )
 
-    expected_seconds = 2 + 2 * count_spoken_characters("ใหม่") / count_spoken_characters("ต้นฉบับ. ")
+    expected_seconds = (
+        2
+        + 2 * count_spoken_characters("ใหม่") / count_spoken_characters("ต้นฉบับ. ")
+        + GENERATION_END_MARGIN_SECONDS
+    )
     assert captured["ref_file"] == str(processed_reference)
     assert captured["clip_short"] is False
     assert captured["fix_duration"] == pytest.approx(expected_seconds)

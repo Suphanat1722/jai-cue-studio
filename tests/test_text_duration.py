@@ -1,4 +1,7 @@
+import pytest
+
 from app.services.speech_generation import (
+    GENERATION_END_MARGIN_SECONDS,
     count_spoken_characters,
     estimate_total_duration_seconds,
     legacy_byte_timing_ratio,
@@ -34,3 +37,9 @@ def test_duration_estimator_validates_speed_and_multiplier():
             pass
         else:
             raise AssertionError("invalid duration settings must be rejected")
+
+
+def test_duration_estimator_reserves_an_articulation_margin_for_short_text():
+    total = estimate_total_duration_seconds(10.0, "ข้อความอ้างอิงที่ยาวกว่า", "สั้น", 1.0, 1.0)
+    proportional = 10.0 * count_spoken_characters("สั้น") / count_spoken_characters("ข้อความอ้างอิงที่ยาวกว่า")
+    assert total - 10.0 == pytest.approx(proportional + GENERATION_END_MARGIN_SECONDS)

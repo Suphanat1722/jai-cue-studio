@@ -153,6 +153,7 @@ def init_db(run_legacy_migration: bool = True) -> None:
     reset_reference_leak_outputs()
     reset_legacy_timeline_outputs()
     reset_mismatched_reference_outputs()
+    reset_short_articulation_outputs()
 
 
 def migrate_gemini_jobs() -> list[dict]:
@@ -337,6 +338,48 @@ def reset_mismatched_reference_outputs() -> list[dict]:
             conn.execute(
                 "UPDATE jobs SET status='paused',error=NULL,"
                 "wait_reason='รีเซ็ตเสียงที่ reference กับ transcript ไม่ตรงกัน กดทำต่อเพื่อสร้างใหม่',"
+                "next_attempt_at=NULL,completed_at=NULL,updated_at=? WHERE id=?",
+                (now, job_id),
+            )
+        details = [{"job_id": job_id, "reset_cues": count} for job_id, count in affected.items()]
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            (migration_name, now, json.dumps(details, ensure_ascii=False)),
+        )
+    return details
+
+
+def reset_short_articulation_outputs() -> list[dict]:
+    """Reset speech generated without a small end margin for complete articulation."""
+    migration_name = "jaitts_articulation_margin_v6"
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM migrations WHERE name=?", (migration_name,)).fetchone():
+            return []
+        rows = conn.execute(
+            "SELECT c.id,c.job_id,c.warnings_json FROM cues c JOIN jobs j ON j.id=c.job_id "
+            "WHERE j.engine='jaitts' AND j.status!='cancelled' AND c.status='completed'"
+        ).fetchall()
+        affected: dict[str, int] = {}
+        for row in rows:
+            warnings = [
+                warning
+                for warning in json.loads(row["warnings_json"])
+                if not warning.startswith("ปลายเสียงยังมีพลังงานสูง")
+                and not warning.startswith("เสียงยังทับ cue ถัดไป")
+                and not warning.startswith("เสียงยาวถึง cue ถัดไป")
+            ]
+            conn.execute(
+                "UPDATE cues SET status='pending',warnings_json=?,audio_path=NULL,"
+                "original_duration_ms=NULL,final_duration_ms=NULL,speed_factor=1.0,attempts=0,error=NULL "
+                "WHERE id=?",
+                (json.dumps(warnings, ensure_ascii=False), row["id"]),
+            )
+            affected[row["job_id"]] = affected.get(row["job_id"], 0) + 1
+        now = utc_now()
+        for job_id in affected:
+            conn.execute(
+                "UPDATE jobs SET status='paused',error=NULL,"
+                "wait_reason='รีเซ็ตเสียงสั้นที่มีเวลาออกเสียงไม่พอ กดทำต่อเพื่อสร้างใหม่',"
                 "next_attempt_at=NULL,completed_at=NULL,updated_at=? WHERE id=?",
                 (now, job_id),
             )
