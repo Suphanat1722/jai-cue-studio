@@ -22,7 +22,7 @@ class FakeInference:
 
     def generate(self, **kwargs):
         self.calls.append(kwargs)
-        write_pcm_wav(Path(kwargs["output_file"]), pcm())
+        write_pcm_wav(Path(kwargs["output_file"]), pcm(400) + bytes(int(SAMPLE_RATE * 0.2) * 2))
         return kwargs["output_file"]
 
 
@@ -48,6 +48,7 @@ def test_worker_generates_and_finishes_with_persisted_seed(isolated_db, monkeypa
     assert job["completed_cues"] == 1 and job["status"] == "queued"
     assert fake.calls[0]["nfe_step"] == 16
     assert fake.calls[0]["seed"] == job["cues"][0]["seed"]
+    assert fake.calls[0]["duration_multiplier"] == 1.10
     db.update_job(job_id, status="running")
     worker._process_one(job_id)
     final = db.get_job(job_id)

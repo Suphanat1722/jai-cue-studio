@@ -267,7 +267,7 @@ function renderJob() {
   $("#cue-table").innerHTML = (j.cues || [])
     .map(
       (c) =>
-        `<tr><td>${c.source_index}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.warnings.length ? `<br><small class="muted">${c.warnings.join(" · ")}</small>` : ""}</td><td><span class="cue-status ${c.status}">${labels[c.status] || c.status}</span>${c.status === "failed" ? ` <button class="retry" data-cue="${c.id}">ลองใหม่</button>` : ""}</td></tr>`,
+        `<tr><td>${c.source_index}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.warnings.length ? `<br><small class="muted">${c.warnings.join(" · ")}</small>` : ""}</td><td><span class="cue-status ${c.status}">${labels[c.status] || c.status}</span>${["failed", "completed"].includes(c.status) ? ` <button class="retry" data-cue="${c.id}">${c.status === "completed" ? "สร้างใหม่" : "ลองใหม่"}</button>` : ""}</td></tr>`,
     )
     .join("");
   $$(".retry").forEach((b) => (b.onclick = () => retryCue(b.dataset.cue)));

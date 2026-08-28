@@ -1,0 +1,28 @@
+from app.services.speech_generation import count_spoken_characters, estimate_total_duration_seconds
+
+
+def test_unicode_units_do_not_penalize_english_inside_thai_text():
+    reference = (
+        "สวัสดีครับ วันนี้อากาศค่อนข้างดี ผมกำลังทดสอบระบบสร้างเสียงพากย์ภาษาไทย เพื่อให้เสียงฟังเป็นธรรมชาติและชัดเจนมากที่สุด"
+    )
+    generated = "Parameter คือข้อมูลที่คุณส่งเข้าไปใน function"
+    reference_duration_seconds = 8.7
+    total_seconds = estimate_total_duration_seconds(
+        reference_duration_seconds, reference, generated, 1.0, 1.10
+    )
+    generated_seconds = total_seconds - reference_duration_seconds
+    legacy_byte_seconds = (
+        reference_duration_seconds / len(reference.encode("utf-8")) * len(generated.encode("utf-8"))
+    )
+    assert count_spoken_characters(generated) == len(generated.replace(" ", ""))
+    assert generated_seconds > legacy_byte_seconds * 1.25
+
+
+def test_duration_estimator_validates_speed_and_multiplier():
+    for reference_seconds, speed, multiplier in ((0, 1, 1), (1, 0, 1), (1, 1, 0)):
+        try:
+            estimate_total_duration_seconds(reference_seconds, "อ้างอิง", "ทดสอบ", speed, multiplier)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid duration settings must be rejected")

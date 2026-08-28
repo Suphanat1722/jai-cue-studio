@@ -7,9 +7,16 @@ import shutil
 import threading
 from datetime import UTC, datetime, timedelta
 
-from ..core.config import CACHE_DIR, JOBS_DIR, MODEL_NAME, MODEL_REVISION
+from ..core.config import (
+    CACHE_DIR,
+    CACHE_FORMAT_REVISION,
+    GENERATION_DURATION_MULTIPLIERS,
+    JOBS_DIR,
+    MODEL_NAME,
+    MODEL_REVISION,
+)
 from ..repositories import database as db
-from .audio import AudioError, assemble, fit_to_duration, wav_duration_ms, write_report
+from .audio import AudioError, assemble, fit_to_duration, has_active_audio_tail, wav_duration_ms, write_report
 from .inference import inference_service, read_model_status
 
 logger = logging.getLogger(__name__)
@@ -103,6 +110,7 @@ class JobWorker:
         cache_key = hashlib.sha256(
             "\0".join(
                 (
+                    CACHE_FORMAT_REVISION,
                     MODEL_NAME,
                     MODEL_REVISION,
                     profile["audio_hash"],
@@ -122,27 +130,37 @@ class JobWorker:
         attempts = cue["attempts"] + 1
         db.update_cue(cue["id"], status="processing", attempts=attempts, error=None)
         try:
+            possible_truncation = False
             if cached:
                 shutil.copy2(cached["path"], raw_path)
                 original_ms = int(cached["duration_ms"])
             else:
-                self.inference.generate(
-                    text=cue["text"],
-                    reference_audio=profile["audio_path"],
-                    reference_text=profile["transcript"],
-                    output_file=str(raw_path),
-                    nfe_step=job["nfe_step"],
-                    speed=job["inference_speed"],
-                    seed=cue["seed"],
-                )
+                for duration_multiplier in GENERATION_DURATION_MULTIPLIERS:
+                    self.inference.generate(
+                        text=cue["text"],
+                        reference_audio=profile["audio_path"],
+                        reference_text=profile["transcript"],
+                        output_file=str(raw_path),
+                        nfe_step=job["nfe_step"],
+                        speed=job["inference_speed"],
+                        seed=cue["seed"],
+                        duration_multiplier=duration_multiplier,
+                    )
+                    possible_truncation = has_active_audio_tail(raw_path)
+                    if not possible_truncation:
+                        break
                 original_ms = wav_duration_ms(raw_path)
-                cache_path = CACHE_DIR / f"{cache_key}.wav"
-                shutil.copy2(raw_path, cache_path)
-                db.cache_put(cache_key, str(cache_path), original_ms)
+                if not possible_truncation:
+                    cache_path = CACHE_DIR / f"{cache_key}.wav"
+                    shutil.copy2(raw_path, cache_path)
+                    db.cache_put(cache_key, str(cache_path), original_ms)
 
             slot_ms = cue["end_ms"] - cue["start_ms"]
             final_ms, speed_factor, overflow = fit_to_duration(raw_path, final_path, slot_ms)
             warnings = json.loads(cue["warnings_json"])
+            truncation_warning = "ปลายเสียงยังมีพลังงานสูงหลังลองเพิ่มเวลา 3 ครั้ง กรุณาตรวจฟังและสร้างใหม่"
+            if possible_truncation and truncation_warning not in warnings:
+                warnings.append(truncation_warning)
             if overflow and "เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า" not in warnings:
                 warnings.append("เสียงยาวเกินช่วงหลังเร่งถึง 1.35 เท่า")
             db.update_cue(

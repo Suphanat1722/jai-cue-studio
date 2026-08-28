@@ -110,11 +110,31 @@ def cancel_job(job_id: str) -> dict:
 def retry_cue(job_id: str, cue_id: int) -> dict:
     job = require_job(job_id)
     cue = next((cue for cue in job["cues"] if cue["id"] == cue_id), None)
-    if not cue or cue["status"] != "failed":
+    if not cue or cue["status"] not in {"failed", "completed"}:
         raise HTTPException(409, "cue นี้ไม่อยู่ในสถานะที่ลองใหม่ได้")
-    database.update_cue(cue_id, status="pending", error=None)
-    database.update_job(job_id, status="queued", error=None, wait_reason=None, next_attempt_at=None)
-    worker.wake()
+    if job["status"] in {"queued", "running", "retrying", "waiting_model"}:
+        raise HTTPException(409, "กรุณาหยุดงานชั่วคราวก่อนสร้าง cue ที่เสร็จแล้วใหม่")
+    database.update_cue(
+        cue_id,
+        status="pending",
+        audio_path=None,
+        original_duration_ms=None,
+        final_duration_ms=None,
+        speed_factor=1.0,
+        error=None,
+    )
+    if cue["status"] == "failed":
+        database.update_job(job_id, status="queued", error=None, wait_reason=None, next_attempt_at=None)
+        worker.wake()
+    elif job["status"] in {"completed", "completed_with_warnings"}:
+        database.update_job(
+            job_id,
+            status="paused",
+            error=None,
+            wait_reason="มี cue ที่รอสร้างใหม่ กดทำต่อเมื่อพร้อม",
+            next_attempt_at=None,
+            completed_at=None,
+        )
     return require_job(job_id)
 
 

@@ -21,6 +21,7 @@ from ..core.config import (
     MODEL_VOCAB,
     ensure_directories,
 )
+from .speech_generation import generate_speech
 
 
 def _configure_torchaudio_compat(torch) -> None:
@@ -125,13 +126,14 @@ def _process_main(requests: Any, responses: Any, stop: Any) -> None:
             try:
                 pipeline.audio_config.nfe_step = int(command["nfe_step"])
                 pipeline.model_config.seed = int(command["seed"])
-                output = pipeline(
+                output = generate_speech(
+                    pipeline,
                     text=command["text"],
-                    ref_voice=command["reference_audio"],
-                    ref_text=command["reference_text"],
+                    reference_audio=command["reference_audio"],
+                    reference_text=command["reference_text"],
                     output_file=command["output_file"],
-                    speed=float(command["speed"]),
-                    check_duration=False,
+                    speech_speed=float(command["speed"]),
+                    duration_multiplier=float(command["duration_multiplier"]),
                 )
                 responses.put({"request_id": request_id, "ok": True, "output_file": str(output)})
             except Exception as exc:
@@ -185,6 +187,7 @@ class InferenceService:
         nfe_step: int,
         speed: float,
         seed: int,
+        duration_multiplier: float = 1.0,
         timeout: int = 3600,
     ) -> str:
         if not self.process or not self.process.is_alive():
@@ -201,6 +204,7 @@ class InferenceService:
                 "nfe_step": nfe_step,
                 "speed": speed,
                 "seed": seed,
+                "duration_multiplier": duration_multiplier,
             }
         )
         deadline = time.monotonic() + timeout

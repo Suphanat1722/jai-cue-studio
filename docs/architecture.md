@@ -15,7 +15,7 @@ JaiCue Studio เป็น local-first single-user application ตัว FastAPI
 
 1. FastAPI เริ่มระบบและอัปเกรด SQLite schema
 2. inference process โหลด JaiTTS และ Vocos บน CUDA หรือ CPU หนึ่งครั้ง
-3. queue worker claim งานครั้งละหนึ่งงานและสร้างเสียงทีละ cue
+3. queue worker ประเมินเวลาจากอักขระ Unicode และสร้างเสียงทีละ cue โดยลองเพิ่มเวลาหากเสียงยังชนขอบไฟล์
 4. หลัง cue สำเร็จ ระบบบันทึก cache และ SQLite ก่อนเริ่ม cue ถัดไป
 5. เมื่อครบทุก cue FFmpeg จะวางเสียงบน timeline, mix ช่วงซ้อน และส่งออก WAV/MP3
 

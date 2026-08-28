@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import wave
+from array import array
 from pathlib import Path
 
 from ..core.config import CHANNELS, MAX_SPEED, SAMPLE_RATE, SAMPLE_WIDTH, ffmpeg_path
@@ -84,6 +86,26 @@ def write_pcm_wav(path: Path, pcm: bytes) -> int:
 def wav_duration_ms(path: Path) -> int:
     with wave.open(str(path), "rb") as source:
         return round(source.getnframes() * 1000 / source.getframerate())
+
+
+def has_active_audio_tail(path: Path, tail_ms: int = 120, threshold_db: float = -35.0) -> bool:
+    """Detect speech-like energy reaching the generated boundary, which suggests truncation."""
+    with wave.open(str(path), "rb") as source:
+        if source.getsampwidth() != 2:
+            raise AudioError("ตรวจปลายเสียงได้เฉพาะ WAV PCM 16-bit")
+        sample_rate = source.getframerate()
+        channels = source.getnchannels()
+        tail_frames = min(source.getnframes(), max(1, round(sample_rate * tail_ms / 1000)))
+        source.setpos(source.getnframes() - tail_frames)
+        samples = array("h")
+        samples.frombytes(source.readframes(tail_frames))
+    if channels > 1:
+        samples = array("h", samples[::channels])
+    if not samples:
+        return False
+    normalized_rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples)) / 32768
+    tail_rms_db = 20 * math.log10(max(normalized_rms, 1e-12))
+    return tail_rms_db > threshold_db
 
 
 def fit_to_duration(source: Path, target: Path, target_ms: int) -> tuple[int, float, bool]:

@@ -7,6 +7,7 @@ from app.services.audio import (
     _filter_complex_args,
     assemble,
     fit_to_duration,
+    has_active_audio_tail,
     normalize_reference,
     write_pcm_wav,
 )
@@ -65,3 +66,12 @@ def test_large_filter_graph_uses_script_file(tmp_path):
     graph = "a" * (INLINE_FILTER_LIMIT + 1)
     assert _filter_complex_args(graph, filter_file) == ["-filter_complex_script", str(filter_file)]
     assert filter_file.read_text(encoding="utf-8") == graph
+
+
+def test_detects_active_audio_at_generated_boundary(tmp_path):
+    active = tmp_path / "active.wav"
+    quiet = tmp_path / "quiet.wav"
+    write_pcm_wav(active, tone(500))
+    write_pcm_wav(quiet, tone(400) + bytes(int(SAMPLE_RATE * 0.2) * 2))
+    assert has_active_audio_tail(active)
+    assert not has_active_audio_tail(quiet)

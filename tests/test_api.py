@@ -6,6 +6,7 @@ from io import BytesIO
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.repositories import database as db
 
 
 def wav_bytes(duration_ms=4000):
@@ -43,7 +44,25 @@ def test_profile_upload_audio_and_srt_job(isolated_db, monkeypatch, tmp_path):
         raw = "1\n00:00:00,000 --> 00:00:01,000\nทดสอบระบบ".encode()
         job_response = client.post("/api/jobs", files={"file": ("thai.srt", raw, "application/x-subrip")})
         assert job_response.status_code == 201
-        assert job_response.json()["total_cues"] == 1
+        job = job_response.json()
+        assert job["total_cues"] == 1
+
+        cue_id = job["cues"][0]["id"]
+        db.update_job(job["id"], voice_profile_id=profile["id"], status="paused")
+        db.update_cue(
+            cue_id,
+            status="completed",
+            audio_path=str(jobs / job["id"] / "cues" / "00001.wav"),
+            original_duration_ms=900,
+            final_duration_ms=900,
+            speed_factor=1.0,
+        )
+        retry = client.post(f"/api/jobs/{job['id']}/cues/{cue_id}/retry")
+        assert retry.status_code == 200
+        retried_job = retry.json()
+        assert retried_job["status"] == "paused"
+        assert retried_job["cues"][0]["status"] == "pending"
+        assert retried_job["cues"][0]["audio_path"] is None
 
 
 def test_rejects_bad_reference_and_nfe(isolated_db, monkeypatch, tmp_path):
