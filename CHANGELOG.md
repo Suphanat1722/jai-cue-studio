@@ -2,6 +2,38 @@
 
 รูปแบบเอกสารนี้อิงแนวทาง Keep a Changelog และโปรเจกต์ใช้ Semantic Versioning
 
+## [0.7.0] - 2026-08-29
+
+### Added
+
+- Alembic hardening revision, portable relative paths, cue quality/timing metadata, cache cleanup และ glossary ต่อโปรเจกต์
+- Compact status API, cue pagination/search/filter, output revision และ Host/Origin/path validation
+- Test coverage ขั้นต่ำ 85% พร้อม lifecycle, adaptive retry, migration และ security tests
+
+### Changed
+
+- หน้าเว็บ poll เฉพาะสถานะและแสดง cue ครั้งละ 100 รายการ แทนการสร้าง DOM 1,305 แถวใหม่ทุก 1.5 วินาที
+- SRT validation ตรวจ index ซ้ำ/ขาด, timecode ย้อนหลัง, encoding confidence, control character และล้าง markup ก่อนส่ง TTS
+- Reference normalization ตัด silence เฉพาะหัว/ท้ายโดยรักษาช่วงหยุดภายใน
+
+## [0.6.0] - 2026-08-29
+
+### Changed
+
+- Automatic cutoff retry เหลือสูงสุดสองรอบ (1.10 และ 1.35) และเลือก candidate จาก tail metrics
+- Manual Retry เพิ่ม generation revision/seed ใหม่ พร้อมโหมด normal หรือ longer 1.65
+- Preprocess reference ครั้งเดียวต่อ profile ใน inference process และเพิ่ม timing/ETA ต่อ cue
+- ยกเลิกการแปลงภาษาอังกฤษอัตโนมัติทั้งหมด; การออกเสียงพิเศษใช้ glossary ที่ผู้ใช้กำหนดเท่านั้น
+
+## [0.5.0] - 2026-08-29
+
+### Fixed
+
+- เพิ่ม worker-acknowledged `pausing`/`cancelling` ป้องกัน Resume ข้าม cue และป้องกันลบขณะประมวลผล
+- ล็อก voice/NFE/speed หลังมี cue สำเร็จ และตรวจไฟล์ทุก cue ก่อนประกอบ
+- แบ่ง FFmpeg เป็น stem ละ 64 cue เพื่อให้ command line ต่ำกว่า 20,000 ตัวอักษรบน Windows
+- สร้าง output revision แบบ atomic และเติม master ให้ครอบคลุม timecode สุดท้าย
+
 ## [0.4.4] - 2026-08-29
 
 ### Fixed

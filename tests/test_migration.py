@@ -10,7 +10,7 @@ from app.services.srt import ParsedCue
 def test_database_is_tracked_by_alembic(isolated_db):
     with db.connect() as conn:
         revision = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert revision == "20260828_0001"
+    assert revision == "20260829_0002"
 
 
 def test_gemini_migration_preserves_source_and_resets_job(isolated_db, monkeypatch, tmp_path):

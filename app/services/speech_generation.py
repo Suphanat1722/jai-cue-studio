@@ -2,58 +2,48 @@ from __future__ import annotations
 
 import random
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 GENERATION_END_MARGIN_SECONDS = 0.25
-LATIN_LETTER_PRONUNCIATIONS = {
-    "a": "เอ",
-    "b": "บี",
-    "c": "ซี",
-    "d": "ดี",
-    "e": "อี",
-    "f": "เอฟ",
-    "g": "จี",
-    "h": "เอช",
-    "i": "ไอ",
-    "j": "เจ",
-    "k": "เค",
-    "l": "แอล",
-    "m": "เอ็ม",
-    "n": "เอ็น",
-    "o": "โอ",
-    "p": "พี",
-    "q": "คิว",
-    "r": "อาร์",
-    "s": "เอส",
-    "t": "ที",
-    "u": "ยู",
-    "v": "วี",
-    "w": "ดับเบิลยู",
-    "x": "เอ็กซ์",
-    "y": "วาย",
-    "z": "แซด",
-}
-STANDALONE_LATIN_LETTER = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z])(?![A-Za-z0-9_])")
-CSHARP_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C#(?![A-Za-z0-9_])", re.IGNORECASE)
-CPP_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C\+\+(?![A-Za-z0-9_])", re.IGNORECASE)
-LETTER_INCREMENT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z])(\+\+|--)(?![A-Za-z0-9_])")
 
 
-def prepare_text_for_thai_tts(text: str) -> str:
-    """Make short programming tokens explicit without changing the stored subtitle text."""
-    prepared = CSHARP_TOKEN.sub("ซีชาร์ป", text)
-    prepared = CPP_TOKEN.sub("ซีพลัสพลัส", prepared)
-    prepared = LETTER_INCREMENT_TOKEN.sub(
-        lambda match: (
-            f"{LATIN_LETTER_PRONUNCIATIONS[match.group(1).lower()]}"
-            f"{'พลัสพลัส' if match.group(2) == '++' else 'ลบลบ'}"
-        ),
-        prepared,
+def apply_glossary(text: str, glossary: list[dict[str, str]]) -> str:
+    """Apply only explicit project rules; JaiCue never guesses English pronunciation."""
+    result = text
+    for rule in sorted(glossary, key=lambda item: len(item["source"]), reverse=True):
+        source, spoken = rule["source"], rule["spoken"]
+        if source.isalnum():
+            result = re.sub(rf"(?<!\w){re.escape(source)}(?!\w)", spoken, result)
+        else:
+            result = result.replace(source, spoken)
+    return result
+
+
+@dataclass(slots=True)
+class PreparedReference:
+    audio_path: str
+    text: str
+    duration_seconds: float
+
+
+def prepare_reference(pipeline: Any, reference_audio: str, reference_text: str) -> PreparedReference:
+    """Preprocess a profile once in the inference process and reuse it for every cue."""
+    import soundfile as sf
+    from flowtts.infer.utils_infer import preprocess_ref_audio_text
+    from flowtts.inference import convert_to_wav
+
+    reference_file = reference_audio
+    if not reference_audio.lower().endswith(".wav"):
+        converted_reference = pipeline.temp_dir / f"ref-{abs(hash(reference_audio))}.wav"
+        convert_to_wav(reference_audio, str(converted_reference))
+        reference_file = str(converted_reference)
+    inference_audio, inference_text = preprocess_ref_audio_text(
+        reference_file, reference_text, clip_short=False
     )
-    return STANDALONE_LATIN_LETTER.sub(
-        lambda match: LATIN_LETTER_PRONUNCIATIONS[match.group(1).lower()], prepared
-    )
+    info = sf.info(inference_audio)
+    return PreparedReference(inference_audio, inference_text, info.frames / info.samplerate)
 
 
 def count_spoken_characters(text: str) -> int:
@@ -105,32 +95,18 @@ def generate_speech(
     output_file: str,
     speech_speed: float,
     duration_multiplier: float,
+    prepared_reference: PreparedReference | None = None,
 ) -> str:
     """Generate only the continuation after preprocessing the reference exactly once."""
-    import soundfile as sf
     from f5_tts.model.utils import seed_everything
-    from flowtts.infer.utils_infer import infer_process, preprocess_ref_audio_text
-    from flowtts.inference import convert_to_wav
+    from flowtts.infer.utils_infer import infer_process
 
-    reference_file = reference_audio
-    if not reference_audio.lower().endswith(".wav"):
-        converted_reference = pipeline.temp_dir / "ref_converted.wav"
-        convert_to_wav(reference_audio, str(converted_reference))
-        reference_file = str(converted_reference)
-
-    inference_reference, inference_reference_text = preprocess_ref_audio_text(
-        reference_file,
-        reference_text,
-        clip_short=False,
-    )
+    prepared = prepared_reference or prepare_reference(pipeline, reference_audio, reference_text)
     try:
-        reference_info = sf.info(inference_reference)
-        reference_duration_seconds = reference_info.frames / reference_info.samplerate
-        inference_text = prepare_text_for_thai_tts(text)
         total_duration_seconds = estimate_total_duration_seconds(
-            reference_duration_seconds,
-            inference_reference_text,
-            inference_text,
+            prepared.duration_seconds,
+            prepared.text,
+            text,
             speech_speed,
             duration_multiplier,
         )
@@ -140,9 +116,9 @@ def generate_speech(
         seed_everything(seed)
         pipeline.model.seed = seed
         waveform, _, _ = infer_process(
-            inference_reference,
-            inference_reference_text,
-            inference_text,
+            prepared.audio_path,
+            prepared.text,
+            text,
             pipeline.model.ema_model,
             pipeline.model.vocoder,
             pipeline.model.mel_spec_type,
@@ -159,7 +135,8 @@ def generate_speech(
             raise RuntimeError("JaiTTS ไม่คืนข้อมูลเสียง")
         pipeline.model.export_wav(waveform, output_file)
     finally:
-        generated_reference = Path(inference_reference)
-        if generated_reference.resolve() != Path(reference_file).resolve():
-            generated_reference.unlink(missing_ok=True)
+        if prepared_reference is None:
+            generated_reference = Path(prepared.audio_path)
+            if generated_reference.resolve() != Path(reference_audio).resolve():
+                generated_reference.unlink(missing_ok=True)
     return str(Path(output_file))

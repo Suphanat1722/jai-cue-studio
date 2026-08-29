@@ -61,8 +61,9 @@ def test_profile_upload_audio_and_srt_job(isolated_db, monkeypatch, tmp_path):
         assert retry.status_code == 200
         retried_job = retry.json()
         assert retried_job["status"] == "paused"
-        assert retried_job["cues"][0]["status"] == "pending"
-        assert retried_job["cues"][0]["audio_path"] is None
+        retried_cues = client.get(f"/api/jobs/{job['id']}/cues").json()["items"]
+        assert retried_cues[0]["status"] == "pending"
+        assert retried_cues[0]["audio_path"] is None
 
 
 def test_rejects_bad_reference_and_nfe(isolated_db, monkeypatch, tmp_path):
@@ -71,7 +72,7 @@ def test_rejects_bad_reference_and_nfe(isolated_db, monkeypatch, tmp_path):
     profiles.mkdir()
     monkeypatch.setattr("app.api.jobs.JOBS_DIR", jobs)
     monkeypatch.setattr("app.api.profiles.PROFILES_DIR", profiles)
-    monkeypatch.setattr("app.api.jobs.read_model_status", lambda: {"state": "ready", "device": "cuda"})
+    monkeypatch.setattr("app.api.jobs.inference_service.status", lambda: {"state": "ready", "device": "cuda"})
     with TestClient(app) as client:
         bad = client.post(
             "/api/voice-profiles",
@@ -181,7 +182,39 @@ def test_resume_recovers_processing_cue_without_resetting_completed_audio(isolat
         assert response.status_code == 200
         resumed = response.json()
         assert resumed["status"] == "queued"
-        assert resumed["cues"][0]["status"] == "completed"
-        assert resumed["cues"][0]["audio_path"] == "existing.wav"
-        assert resumed["cues"][1]["status"] == "pending"
-        assert "กู้คืน cue" in resumed["cues"][1]["error"]
+        resumed_cues = client.get(f"/api/jobs/{job['id']}/cues").json()["items"]
+        assert resumed_cues[0]["status"] == "completed"
+        assert resumed_cues[0]["audio_path"] == "existing.wav"
+        assert resumed_cues[1]["status"] == "pending"
+        assert "กู้คืน cue" in resumed_cues[1]["error"]
+
+
+def test_pause_during_processing_waits_for_worker_ack(isolated_db):
+    raw = b"1\n00:00:00,000 --> 00:00:01,000\nTest"
+    with TestClient(app) as client:
+        job = client.post("/api/jobs", files={"file": ("pause.srt", raw)}).json()
+        cue = job["cues"][0]
+        db.update_job(job["id"], status="running", current_cue_id=cue["id"])
+        db.update_cue(cue["id"], status="processing")
+        response = client.post(f"/api/jobs/{job['id']}/pause")
+        assert response.status_code == 200
+        assert response.json()["status"] == "pausing"
+        assert client.delete(f"/api/jobs/{job['id']}").status_code == 409
+
+
+def test_glossary_and_cue_pagination(isolated_db):
+    raw = b"1\n00:00:00,000 --> 00:00:01,000\ni\n\n2\n00:00:01,000 --> 00:00:02,000\nnext"
+    with TestClient(app) as client:
+        job = client.post("/api/jobs", files={"file": ("glossary.srt", raw)}).json()
+        saved = client.put(
+            f"/api/jobs/{job['id']}/glossary",
+            json={"rules": [{"source": "i", "spoken": "ไอ"}]},
+        )
+        assert saved.status_code == 200
+        page = client.get(f"/api/jobs/{job['id']}/cues?limit=1&offset=1").json()
+        assert page["total"] == 2 and len(page["items"]) == 1
+        duplicate = client.put(
+            f"/api/jobs/{job['id']}/glossary",
+            json={"rules": [{"source": "i", "spoken": "ไอ"}, {"source": "i", "spoken": "อี"}]},
+        )
+        assert duplicate.status_code == 422

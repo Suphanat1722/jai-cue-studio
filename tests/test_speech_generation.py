@@ -8,9 +8,9 @@ import soundfile as sf
 
 from app.services.speech_generation import (
     GENERATION_END_MARGIN_SECONDS,
+    apply_glossary,
     count_spoken_characters,
     generate_speech,
-    prepare_text_for_thai_tts,
 )
 
 
@@ -99,20 +99,20 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
 
     expected_seconds = (
         2
-        + 2 * count_spoken_characters("ใหม่ ไอ") / count_spoken_characters("ต้นฉบับ. ")
+        + 2 * count_spoken_characters("ใหม่ i") / count_spoken_characters("ต้นฉบับ. ")
         + GENERATION_END_MARGIN_SECONDS
     )
     assert captured["ref_file"] == str(processed_reference)
     assert captured["clip_short"] is False
-    assert captured["gen_text"] == "ใหม่ ไอ"
+    assert captured["gen_text"] == "ใหม่ i"
     assert captured["fix_duration"] == pytest.approx(expected_seconds)
     assert captured["seed"] == 123
     assert output.is_file()
     assert not processed_reference.exists()
 
 
-def test_standalone_latin_letters_are_spelled_for_thai_tts():
-    assert prepare_text_for_thai_tts("สั้น ๆ เช่น i") == "สั้น ๆ เช่น ไอ"
-    assert prepare_text_for_thai_tts("ตัวแปร x, Y และ i++") == "ตัวแปร เอ็กซ์, วาย และ ไอพลัสพลัส"
-    assert prepare_text_for_thai_tts("C#, C++ และ i--") == "ซีชาร์ป, ซีพลัสพลัส และ ไอลบลบ"
-    assert prepare_text_for_thai_tts("Initializer loop item_1") == "Initializer loop item_1"
+def test_glossary_changes_only_explicit_terms():
+    rules = [{"source": "i", "spoken": "ไอ"}, {"source": "C++", "spoken": "ซีพลัสพลัส"}]
+    assert apply_glossary("สั้น ๆ เช่น i และ C++", rules) == "สั้น ๆ เช่น ไอ และ ซีพลัสพลัส"
+    assert apply_glossary("Initializer item_1", rules) == "Initializer item_1"
+    assert apply_glossary("i ไม่ถูกเดา", []) == "i ไม่ถูกเดา"

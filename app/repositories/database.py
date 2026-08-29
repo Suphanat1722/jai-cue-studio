@@ -13,7 +13,19 @@ from pathlib import Path
 
 from alembic.config import Config
 
-from ..core.config import CACHE_DIR, DB_PATH, IMPORTS_DIR, JOBS_DIR, MODEL_NAME, ROOT, ensure_directories
+from ..core.config import (
+    CACHE_DIR,
+    CACHE_FORMAT_REVISION,
+    DB_PATH,
+    IMPORTS_DIR,
+    JOBS_DIR,
+    MODEL_NAME,
+    PIPELINE_REVISION,
+    ROOT,
+    data_relative,
+    ensure_directories,
+    resolve_data_path,
+)
 
 _lock = threading.RLock()
 
@@ -78,7 +90,8 @@ def _run_alembic() -> None:
             row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
     if not tracked:
-        command.stamp(configuration, "head")
+        # Pre-Alembic installations match the initial schema, not the latest one.
+        command.stamp(configuration, "20260828_0001")
     command.upgrade(configuration, "head")
 
 
@@ -88,75 +101,30 @@ def init_db(run_legacy_migration: bool = True) -> None:
 
         ensure_directories()
         command.upgrade(_alembic_configuration(), "head")
+    _run_alembic()
     with connect() as conn:
-        conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY, applied_at TEXT NOT NULL, details_json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS voice_profiles (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, transcript TEXT NOT NULL,
-                audio_path TEXT NOT NULL, audio_hash TEXT NOT NULL, duration_ms INTEGER NOT NULL,
-                warnings_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, filename TEXT NOT NULL, encoding TEXT NOT NULL, model TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'draft', warnings_json TEXT NOT NULL DEFAULT '[]', error TEXT,
-                wait_reason TEXT, next_attempt_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                started_at TEXT, completed_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS cues (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-                position INTEGER NOT NULL, source_index TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
-                text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', warnings_json TEXT NOT NULL DEFAULT '[]',
-                audio_path TEXT, original_duration_ms INTEGER, final_duration_ms INTEGER,
-                speed_factor REAL NOT NULL DEFAULT 1.0, attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
-                UNIQUE(job_id, position)
-            );
-            CREATE TABLE IF NOT EXISTS settings (
-                id INTEGER PRIMARY KEY CHECK (id=1), nfe_step INTEGER NOT NULL DEFAULT 32,
-                inference_speed REAL NOT NULL DEFAULT 1.0,
-                max_start_delay_ms INTEGER NOT NULL DEFAULT 1000,
-                allow_cpu INTEGER NOT NULL DEFAULT 1
-            );
-            INSERT OR IGNORE INTO settings(id) VALUES(1);
-            CREATE TABLE IF NOT EXISTS audio_cache (
-                cache_key TEXT PRIMARY KEY, path TEXT NOT NULL, duration_ms INTEGER NOT NULL, created_at TEXT NOT NULL
-            );
-            """
-        )
-        for definition in (
-            "voice_profile_id TEXT REFERENCES voice_profiles(id)",
-            "nfe_step INTEGER NOT NULL DEFAULT 32",
-            "inference_speed REAL NOT NULL DEFAULT 1.0",
-            "seed INTEGER NOT NULL DEFAULT 0",
-            "engine TEXT NOT NULL DEFAULT 'jaitts'",
-            "max_start_delay_ms INTEGER NOT NULL DEFAULT 1000",
-        ):
-            _add_column(conn, "jobs", definition)
-        _add_column(conn, "cues", "seed INTEGER NOT NULL DEFAULT 0")
-        for definition in (
-            "nfe_step INTEGER NOT NULL DEFAULT 32",
-            "inference_speed REAL NOT NULL DEFAULT 1.0",
-            "max_start_delay_ms INTEGER NOT NULL DEFAULT 1000",
-            "allow_cpu INTEGER NOT NULL DEFAULT 1",
-        ):
-            _add_column(conn, "settings", definition)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("DROP TABLE IF EXISTS quota_events")
-        conn.execute(
-            "UPDATE jobs SET status='queued',wait_reason='กู้คืนงานหลังเปิดโปรแกรมใหม่',next_attempt_at=NULL "
-            "WHERE engine='jaitts' AND status IN ('running','retrying','waiting_model')"
-        )
         conn.execute(
             "UPDATE cues SET status='pending',error='กู้คืน cue ที่หยุดระหว่างสร้างเสียง' WHERE status='processing'"
         )
-    _run_alembic()
+        conn.execute(
+            "UPDATE jobs SET status=CASE WHEN status='pausing' THEN 'paused' "
+            "WHEN status='cancelling' THEN 'cancelled' ELSE 'queued' END,"
+            "current_cue_id=NULL,control_requested=NULL,"
+            "wait_reason='กู้คืนงานหลังเปิดโปรแกรมใหม่',next_attempt_at=NULL "
+            "WHERE engine='jaitts' AND status IN "
+            "('running','retrying','waiting_model','assembling','pausing','cancelling')"
+        )
     if run_legacy_migration:
         migrate_gemini_jobs()
         cleanup_legacy_cache()
-    reset_reference_leak_outputs()
-    reset_legacy_timeline_outputs()
-    reset_mismatched_reference_outputs()
-    reset_short_articulation_outputs()
+        reset_reference_leak_outputs()
+        reset_legacy_timeline_outputs()
+        reset_mismatched_reference_outputs()
+        reset_short_articulation_outputs()
+    migrate_paths_to_relative()
+    cleanup_cache_index()
 
 
 def migrate_gemini_jobs() -> list[dict]:
@@ -394,6 +362,58 @@ def reset_short_articulation_outputs() -> list[dict]:
     return details
 
 
+def migrate_paths_to_relative() -> None:
+    """Make existing database paths portable without changing any file content."""
+    migration_name = "portable_data_paths_v7"
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM migrations WHERE name=?", (migration_name,)).fetchone():
+            return
+        changed = 0
+        for table, key in (("cues", "id"), ("voice_profiles", "id"), ("audio_cache", "cache_key")):
+            for row in conn.execute(
+                f"SELECT {key},audio_path FROM {table}"
+                if table != "audio_cache"
+                else f"SELECT {key},path AS audio_path FROM {table}"
+            ).fetchall():
+                if not row["audio_path"]:
+                    continue
+                try:
+                    relative = data_relative(row["audio_path"])
+                except ValueError:
+                    continue
+                column = "path" if table == "audio_cache" else "audio_path"
+                conn.execute(f"UPDATE {table} SET {column}=? WHERE {key}=?", (relative, row[key]))
+                changed += 1
+        conn.execute(
+            "INSERT INTO migrations(name,applied_at,details_json) VALUES(?,?,?)",
+            (migration_name, utc_now(), json.dumps({"converted_paths": changed})),
+        )
+
+
+def cleanup_cache_index() -> dict:
+    """Remove broken index rows and safe orphan files; never touch referenced cue audio."""
+    with connect() as conn:
+        rows = conn.execute("SELECT cache_key,path FROM audio_cache").fetchall()
+        removed_rows = 0
+        indexed: set[Path] = set()
+        for row in rows:
+            try:
+                path = resolve_data_path(row["path"])
+            except ValueError:
+                path = Path("__invalid__")
+            if not path.is_file():
+                conn.execute("DELETE FROM audio_cache WHERE cache_key=?", (row["cache_key"],))
+                removed_rows += 1
+            else:
+                indexed.add(path.resolve())
+    removed_files = 0
+    for path in CACHE_DIR.glob("*.wav"):
+        if path.resolve() not in indexed:
+            path.unlink(missing_ok=True)
+            removed_files += 1
+    return {"removed_rows": removed_rows, "removed_files": removed_files}
+
+
 def row_dict(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row else None
 
@@ -405,8 +425,8 @@ def create_job(
     seed = int.from_bytes(uuid.uuid4().bytes[:4], "big") & 0x7FFFFFFF
     with connect() as conn:
         conn.execute(
-            "INSERT INTO jobs(id,filename,encoding,model,status,warnings_json,created_at,updated_at,seed,engine) "
-            "VALUES(?,?,?,?,?,?,?,?,?,'jaitts')",
+            "INSERT INTO jobs(id,filename,encoding,model,status,warnings_json,created_at,updated_at,seed,engine,pipeline_revision) "
+            "VALUES(?,?,?,?,?,?,?,?,?,'jaitts',?)",
             (
                 job_id,
                 filename,
@@ -417,6 +437,7 @@ def create_job(
                 now,
                 now,
                 seed,
+                PIPELINE_REVISION,
             ),
         )
         conn.executemany(
@@ -448,12 +469,14 @@ def get_job(job_id: str, include_cues: bool = True) -> dict | None:
         if not job:
             return None
         job["warnings"] = json.loads(job.pop("warnings_json"))
+        job["glossary"] = json.loads(job.pop("glossary_json", "[]"))
         if include_cues:
             rows = conn.execute("SELECT * FROM cues WHERE job_id=? ORDER BY position", (job_id,)).fetchall()
             job["cues"] = []
             for row in rows:
                 cue = dict(row)
                 cue["warnings"] = json.loads(cue.pop("warnings_json"))
+                cue["tail_metrics"] = json.loads(cue.pop("tail_metrics_json", "{}"))
                 job["cues"].append(cue)
         counts = conn.execute(
             "SELECT status,COUNT(*) count FROM cues WHERE job_id=? GROUP BY status", (job_id,)
@@ -461,6 +484,17 @@ def get_job(job_id: str, include_cues: bool = True) -> dict | None:
         job["counts"] = {r["status"]: r["count"] for r in counts}
         job["total_cues"] = sum(job["counts"].values())
         job["completed_cues"] = job["counts"].get("completed", 0)
+        timing = conn.execute(
+            "SELECT AVG(generation_duration_ms) average_ms FROM "
+            "(SELECT generation_duration_ms FROM cues WHERE job_id=? AND generation_duration_ms IS NOT NULL "
+            "ORDER BY id DESC LIMIT 50)",
+            (job_id,),
+        ).fetchone()
+        job["average_cue_ms"] = round(timing["average_ms"] or 0)
+        remaining = job["total_cues"] - job["completed_cues"]
+        job["eta_seconds"] = (
+            round(remaining * job["average_cue_ms"] / 1000) if job["average_cue_ms"] else None
+        )
         return job
 
 
@@ -476,6 +510,7 @@ def list_jobs() -> list[dict]:
         for row in rows:
             item = dict(row)
             item["warnings"] = json.loads(item.pop("warnings_json"))
+            item["glossary"] = json.loads(item.pop("glossary_json", "[]"))
             result.append(item)
         return result
 
@@ -497,6 +532,12 @@ def update_job(job_id: str, **fields) -> None:
         "next_attempt_at",
         "started_at",
         "completed_at",
+        "control_requested",
+        "current_cue_id",
+        "active_output_revision",
+        "pipeline_revision",
+        "glossary_json",
+        "glossary_revision",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if not values:
@@ -528,6 +569,16 @@ def update_cue(cue_id: int, **fields) -> None:
         "speed_factor",
         "attempts",
         "error",
+        "effective_seed",
+        "generation_revision",
+        "inference_text",
+        "duration_multiplier",
+        "generation_passes",
+        "tail_metrics_json",
+        "generation_duration_ms",
+        "cache_key",
+        "requested_duration_multiplier",
+        "pipeline_revision",
     }
     values = {k: v for k, v in fields.items() if k in allowed}
     if values:
@@ -633,12 +684,67 @@ def save_settings(nfe_step: int, inference_speed: float, max_start_delay_ms: int
 def cache_get(cache_key: str) -> dict | None:
     with connect() as conn:
         item = row_dict(conn.execute("SELECT * FROM audio_cache WHERE cache_key=?", (cache_key,)).fetchone())
-    return item if item and Path(item["path"]).is_file() else None
+        if item:
+            conn.execute(
+                "UPDATE audio_cache SET last_accessed_at=? WHERE cache_key=?", (utc_now(), cache_key)
+            )
+    if not item:
+        return None
+    try:
+        item["path"] = str(resolve_data_path(item["path"]))
+    except ValueError:
+        return None
+    item["quality"] = json.loads(item.get("quality_json") or "{}")
+    return item if Path(item["path"]).is_file() else None
 
 
-def cache_put(cache_key: str, path: str, duration_ms: int) -> None:
+def cache_put(cache_key: str, path: str, duration_ms: int, quality: dict | None = None) -> None:
     with connect() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO audio_cache(cache_key,path,duration_ms,created_at) VALUES(?,?,?,?)",
-            (cache_key, path, duration_ms, utc_now()),
+            "INSERT OR REPLACE INTO audio_cache(cache_key,path,duration_ms,created_at,quality_json,format_revision,last_accessed_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (
+                cache_key,
+                data_relative(path),
+                duration_ms,
+                utc_now(),
+                json.dumps(quality or {}),
+                CACHE_FORMAT_REVISION,
+                utc_now(),
+            ),
         )
+
+
+def cue_counts(job_id: str) -> dict[str, int]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status,COUNT(*) count FROM cues WHERE job_id=? GROUP BY status", (job_id,)
+        ).fetchall()
+    return {row["status"]: row["count"] for row in rows}
+
+
+def list_cues(
+    job_id: str, *, offset: int = 0, limit: int = 100, status: str | None = None, query: str = ""
+) -> tuple[list[dict], int]:
+    clauses = ["job_id=?"]
+    params: list[object] = [job_id]
+    if status:
+        clauses.append("status=?")
+        params.append(status)
+    if query:
+        clauses.append("(text LIKE ? OR source_index LIKE ?)")
+        term = f"%{query}%"
+        params.extend((term, term))
+    where = " AND ".join(clauses)
+    with connect() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM cues WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM cues WHERE {where} ORDER BY position LIMIT ? OFFSET ?", (*params, limit, offset)
+        ).fetchall()
+    result = []
+    for row in rows:
+        cue = dict(row)
+        cue["warnings"] = json.loads(cue.pop("warnings_json"))
+        cue["tail_metrics"] = json.loads(cue.pop("tail_metrics_json", "{}"))
+        result.append(cue)
+    return result, total

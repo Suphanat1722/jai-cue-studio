@@ -26,3 +26,39 @@ class LocalSettings(BaseModel):
         if value not in {16, 32}:
             raise ValueError("nfe_step ต้องเป็น 16 หรือ 32")
         return value
+
+
+class RetryCueRequest(BaseModel):
+    duration_mode: str = "normal"
+
+    @field_validator("duration_mode")
+    @classmethod
+    def supported_mode(cls, value: str) -> str:
+        if value not in {"normal", "longer"}:
+            raise ValueError("duration_mode ต้องเป็น normal หรือ longer")
+        return value
+
+
+class GlossaryRule(BaseModel):
+    source: str = Field(min_length=1, max_length=100)
+    spoken: str = Field(min_length=1, max_length=200)
+
+    @field_validator("source", "spoken")
+    @classmethod
+    def strip_nonempty(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("คำใน glossary ห้ามว่าง")
+        return value
+
+
+class GlossaryRequest(BaseModel):
+    rules: list[GlossaryRule] = Field(default_factory=list, max_length=500)
+
+    @field_validator("rules")
+    @classmethod
+    def unique_sources(cls, value: list[GlossaryRule]) -> list[GlossaryRule]:
+        sources = [rule.source for rule in value]
+        if len(sources) != len(set(sources)):
+            raise ValueError("source ใน glossary ห้ามซ้ำ")
+        return value

@@ -25,8 +25,16 @@ class FakeInference:
         write_pcm_wav(Path(kwargs["output_file"]), pcm(400) + bytes(int(SAMPLE_RATE * 0.2) * 2))
         return kwargs["output_file"]
 
+    @staticmethod
+    def status():
+        return {"state": "ready", "device": "cuda"}
+
 
 class UnexpectedFailureInference:
+    @staticmethod
+    def status():
+        return {"state": "ready", "device": "cuda"}
+
     def generate(self, **kwargs):
         raise KeyError("unexpected inference result")
 
@@ -37,7 +45,6 @@ def test_worker_generates_and_finishes_with_persisted_seed(isolated_db, monkeypa
     cache.mkdir()
     monkeypatch.setattr("app.services.worker.JOBS_DIR", jobs)
     monkeypatch.setattr("app.services.worker.CACHE_DIR", cache)
-    monkeypatch.setattr("app.services.worker.read_model_status", lambda: {"state": "ready", "device": "cuda"})
     reference = tmp_path / "reference.wav"
     write_pcm_wav(reference, pcm(4000))
     profile = db.create_voice_profile(
@@ -52,14 +59,15 @@ def test_worker_generates_and_finishes_with_persisted_seed(isolated_db, monkeypa
     job = db.get_job(job_id)
     assert job["completed_cues"] == 1 and job["status"] == "queued"
     assert fake.calls[0]["nfe_step"] == 16
-    assert fake.calls[0]["seed"] == job["cues"][0]["seed"]
+    assert fake.calls[0]["seed"] == job["cues"][0]["effective_seed"]
     assert fake.calls[0]["duration_multiplier"] == 1.10
     db.update_job(job_id, status="running")
     worker._process_one(job_id)
     final = db.get_job(job_id)
     assert final["status"] in {"completed", "completed_with_warnings"}
-    assert (jobs / job_id / "output.wav").is_file()
-    assert (jobs / job_id / "output.mp3").is_file()
+    revision = final["active_output_revision"]
+    assert (jobs / job_id / "outputs" / revision / "output.wav").is_file()
+    assert (jobs / job_id / "outputs" / revision / "output.mp3").is_file()
 
 
 def test_unexpected_inference_error_does_not_leave_cue_processing(isolated_db, monkeypatch, tmp_path):
@@ -68,7 +76,6 @@ def test_unexpected_inference_error_does_not_leave_cue_processing(isolated_db, m
     cache.mkdir()
     monkeypatch.setattr("app.services.worker.JOBS_DIR", jobs)
     monkeypatch.setattr("app.services.worker.CACHE_DIR", cache)
-    monkeypatch.setattr("app.services.worker.read_model_status", lambda: {"state": "ready", "device": "cuda"})
     reference = tmp_path / "reference.wav"
     write_pcm_wav(reference, pcm(4000))
     profile = db.create_voice_profile(

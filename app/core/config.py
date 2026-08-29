@@ -3,7 +3,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
 ROOT = Path(__file__).resolve().parents[2]
 
 DATA_DIR = (ROOT / "data").resolve()
@@ -54,8 +53,12 @@ SAMPLE_RATE = 24_000
 SAMPLE_WIDTH = 2
 CHANNELS = 1
 MAX_SPEED = 1.25
-CACHE_FORMAT_REVISION = "jaitts-spell-standalone-latin-v6"
-GENERATION_DURATION_MULTIPLIERS = (1.10, 1.35, 1.65)
+CACHE_FORMAT_REVISION = "jaitts-adaptive-tail-v7"
+PIPELINE_REVISION = "v0.7.0"
+AUTOMATIC_DURATION_MULTIPLIERS = (1.10, 1.35)
+MANUAL_LONG_DURATION_MULTIPLIER = 1.65
+ASSEMBLY_STEM_SIZE = 64
+MAX_SUBPROCESS_COMMAND_CHARS = 20_000
 ALLOWED_REFERENCE_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg"}
 
 
@@ -66,3 +69,20 @@ def ensure_directories() -> None:
 
 def ffmpeg_path() -> str | None:
     return shutil.which("ffmpeg")
+
+
+def data_relative(path: str | Path) -> str:
+    """Store portable paths and reject anything outside the data directory."""
+    resolved = Path(path).resolve()
+    if not resolved.is_relative_to(DATA_DIR):
+        raise ValueError(f"Path is outside data directory: {resolved}")
+    return resolved.relative_to(DATA_DIR).as_posix()
+
+
+def resolve_data_path(path: str | Path) -> Path:
+    """Resolve a database path without permitting traversal outside data/."""
+    candidate = Path(path)
+    resolved = (candidate if candidate.is_absolute() else DATA_DIR / candidate).resolve()
+    if not resolved.is_relative_to(DATA_DIR):
+        raise ValueError(f"Unsafe data path: {path}")
+    return resolved

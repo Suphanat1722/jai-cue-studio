@@ -21,7 +21,7 @@ from ..core.config import (
     MODEL_VOCAB,
     ensure_directories,
 )
-from .speech_generation import generate_speech
+from .speech_generation import generate_speech, prepare_reference
 
 
 def _configure_torchaudio_compat(torch) -> None:
@@ -107,6 +107,7 @@ def _process_main(requests: Any, responses: Any, stop: Any) -> None:
         pipeline = FlowTTSPipeline(
             model_config=model_config, audio_config=audio_config, temp_dir=str(HF_CACHE_DIR / "temp")
         )
+        prepared_references: dict[tuple[str, str], Any] = {}
         _write_status(
             "ready",
             device=device,
@@ -126,6 +127,11 @@ def _process_main(requests: Any, responses: Any, stop: Any) -> None:
             try:
                 pipeline.audio_config.nfe_step = int(command["nfe_step"])
                 pipeline.model_config.seed = int(command["seed"])
+                reference_key = (command["reference_audio"], command["reference_text"])
+                prepared = prepared_references.get(reference_key)
+                if prepared is None:
+                    prepared = prepare_reference(pipeline, *reference_key)
+                    prepared_references[reference_key] = prepared
                 output = generate_speech(
                     pipeline,
                     text=command["text"],
@@ -134,6 +140,7 @@ def _process_main(requests: Any, responses: Any, stop: Any) -> None:
                     output_file=command["output_file"],
                     speech_speed=float(command["speed"]),
                     duration_multiplier=float(command["duration_multiplier"]),
+                    prepared_reference=prepared,
                 )
                 responses.put({"request_id": request_id, "ok": True, "output_file": str(output)})
             except Exception as exc:
@@ -153,12 +160,15 @@ class InferenceService:
         self.responses = context.Queue()
         self.stop_event = context.Event()
         self.process: Any = None
+        self._stopping = False
+        self._last_restart = 0.0
 
     def start(self) -> None:
         if os.getenv("JAI_TTS_DISABLE_MODEL_PROCESS") == "1":
             return
         if self.process and self.process.is_alive():
             return
+        self._stopping = False
         self.stop_event.clear()
         self.process = mp.get_context("spawn").Process(
             target=_process_main,
@@ -171,11 +181,29 @@ class InferenceService:
     def stop(self) -> None:
         if not self.process:
             return
+        self._stopping = True
         self.stop_event.set()
         self.requests.put({"type": "stop"})
         self.process.join(timeout=10)
         if self.process.is_alive():
             self.process.terminate()
+
+    def status(self) -> dict:
+        status = read_model_status()
+        disabled = os.getenv("JAI_TTS_DISABLE_MODEL_PROCESS") == "1"
+        if (
+            not disabled
+            and status.get("state") == "ready"
+            and (not self.process or not self.process.is_alive())
+        ):
+            status = {**status, "state": "error", "error": "inference process หยุดทำงาน", "recoverable": True}
+            if not self._stopping and time.monotonic() - self._last_restart >= 10:
+                self._last_restart = time.monotonic()
+                self.start()
+                status["state"] = "loading"
+                status["message"] = "กำลัง restart inference process"
+        status["process_alive"] = bool(self.process and self.process.is_alive())
+        return status
 
     def generate(
         self,

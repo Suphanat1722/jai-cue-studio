@@ -4,11 +4,18 @@ let currentJob = null,
   selectedProfile = null,
   pollTimer = null,
   profiles = [],
-  modelStatus = {};
+  modelStatus = {},
+  cueOffset = 0,
+  cueTotal = 0,
+  cueQuery = "",
+  cueStatus = "";
 const labels = {
   draft: "รอเลือกเสียง",
   queued: "อยู่ในคิว",
   running: "กำลังสร้าง",
+  pausing: "กำลังจบ cue ปัจจุบัน",
+  cancelling: "กำลังยกเลิก",
+  assembling: "กำลังประกอบไฟล์",
   waiting_model: "รอโมเดล",
   retrying: "กำลังลองใหม่",
   paused: "หยุดชั่วคราว",
@@ -107,6 +114,9 @@ async function upload(file) {
   notice(`กำลังตรวจ ${file.name}…`);
   try {
     currentJob = await api("/api/jobs", { method: "POST", body: b });
+    cueOffset = 0;
+    await loadCuePage();
+    await loadGlossary();
     $("#source-summary").innerHTML =
       `<strong>${esc(currentJob.filename)}</strong> · ${currentJob.total_cues} cue · ${esc(currentJob.encoding)}`;
     go(2);
@@ -214,7 +224,10 @@ function toggleProfileForm(show) {
 }
 async function openJob(id) {
   resetCuePlayer();
-  currentJob = await api(`/api/jobs/${id}`);
+  currentJob = await api(`/api/jobs/${id}/status`);
+  cueOffset = 0;
+  await loadCuePage();
+  await loadGlossary();
   if (["completed", "completed_with_warnings"].includes(currentJob.status))
     showOutput();
   else if (currentJob.status === "draft") {
@@ -235,7 +248,7 @@ async function startJob() {
     return;
   }
   try {
-    currentJob = await api(`/api/jobs/${currentJob.id}/start`, {
+    const status = await api(`/api/jobs/${currentJob.id}/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -244,6 +257,8 @@ async function startJob() {
         speed: Number($("#speed").value),
       }),
     });
+    currentJob = { ...currentJob, ...status };
+    await loadCuePage();
     go(3);
     renderJob();
     startPolling();
@@ -261,7 +276,11 @@ function renderJob() {
   $("#progress-percent").textContent = `${p}%`;
   $("#progress-bar").style.width = `${p}%`;
   $("#wait-reason").textContent =
-    j.error || j.wait_reason || "ผลลัพธ์ถูกบันทึกหลังจบแต่ละ cue";
+    j.error ||
+    j.wait_reason ||
+    (j.eta_seconds
+      ? `เวลาที่เหลือโดยประมาณ ${Math.ceil(j.eta_seconds / 60)} นาที · บันทึกหลังจบแต่ละ cue`
+      : "ผลลัพธ์ถูกบันทึกหลังจบแต่ละ cue");
   $("#chosen-profile").textContent = j.voice_profile_name || "—";
   $("#quality").textContent =
     `${j.nfe_step} steps · เลื่อนได้ ${j.max_start_delay_ms ?? 1000} ms`;
@@ -281,16 +300,29 @@ function renderJob() {
   );
   $("#delete-job").classList.toggle(
     "hidden",
-    ["queued", "running", "retrying", "waiting_model"].includes(j.status),
+    [
+      "queued",
+      "running",
+      "pausing",
+      "cancelling",
+      "assembling",
+      "retrying",
+      "waiting_model",
+    ].includes(j.status),
   );
   $("#cue-table").innerHTML = (j.cues || [])
     .map(
       (c) =>
-        `<tr><td>${c.source_index}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.warnings.length ? `<br><small class="muted">${c.warnings.join(" · ")}</small>` : ""}</td><td><div class="cue-actions"><span class="cue-status ${c.status}">${labels[c.status] || c.status}</span>${c.status === "completed" ? ` <button class="play-cue" data-cue="${c.id}">ฟัง</button>` : ""}${["failed", "completed"].includes(c.status) ? ` <button class="retry" data-cue="${c.id}">${c.status === "completed" ? "สร้างใหม่" : "ลองใหม่"}</button>` : ""}</div></td></tr>`,
+        `<tr><td>${esc(c.source_index)}</td><td>${ms(c.start_ms)} → ${ms(c.end_ms)}</td><td>${esc(c.text)}${c.inference_text && c.inference_text !== c.text ? `<br><small>พูดว่า: ${esc(c.inference_text)}</small>` : ""}${c.warnings.length ? `<br><small class="muted">${c.warnings.map(esc).join(" · ")}</small>` : ""}</td><td><div class="cue-actions"><span class="cue-status ${esc(c.status)}">${esc(labels[c.status] || c.status)}</span>${c.status === "completed" ? ` <button class="play-cue" data-cue="${c.id}">ฟัง</button>` : ""}${["failed", "completed"].includes(c.status) ? ` <button class="retry" data-cue="${c.id}">${c.status === "completed" ? "สร้างใหม่" : "ลองใหม่"}</button>` : ""}</div></td></tr>`,
     )
     .join("");
   $$(".retry").forEach((b) => (b.onclick = () => retryCue(b.dataset.cue)));
   $$(".play-cue").forEach((b) => (b.onclick = () => playCue(b.dataset.cue)));
+  $("#cue-page-label").textContent = cueTotal
+    ? `${cueOffset + 1}–${Math.min(cueOffset + 100, cueTotal)} / ${cueTotal}`
+    : "0 / 0";
+  $("#cue-prev").disabled = cueOffset === 0;
+  $("#cue-next").disabled = cueOffset + 100 >= cueTotal;
 }
 function resetCuePlayer() {
   const audio = $("#cue-audio");
@@ -313,19 +345,36 @@ function playCue(cueId) {
 }
 function startPolling() {
   clearInterval(pollTimer);
-  pollTimer = setInterval(refreshJob, 1500);
+  pollTimer = setInterval(refreshJob, 2500);
   refreshJob();
 }
 async function refreshJob() {
   if (!currentJob) return;
   try {
-    currentJob = await api(`/api/jobs/${currentJob.id}`);
+    const previousDone = currentJob.completed_cues;
+    const previousCue = currentJob.current_cue_id;
+    const status = await api(`/api/jobs/${currentJob.id}/status`);
+    currentJob = { ...currentJob, ...status };
+    if (
+      previousDone !== currentJob.completed_cues ||
+      previousCue !== currentJob.current_cue_id
+    )
+      await loadCuePage();
     renderJob();
     if (["completed", "completed_with_warnings"].includes(currentJob.status)) {
       clearInterval(pollTimer);
       showOutput();
     }
-    await loadJobs();
+    if (
+      [
+        "paused",
+        "failed",
+        "cancelled",
+        "completed",
+        "completed_with_warnings",
+      ].includes(currentJob.status)
+    )
+      clearInterval(pollTimer);
   } catch (e) {
     console.error(e);
   }
@@ -343,9 +392,10 @@ function showOutput() {
 }
 async function action(name) {
   try {
-    currentJob = await api(`/api/jobs/${currentJob.id}/${name}`, {
+    const status = await api(`/api/jobs/${currentJob.id}/${name}`, {
       method: "POST",
     });
+    currentJob = { ...currentJob, ...status };
     renderJob();
     if (name === "resume") startPolling();
   } catch (e) {
@@ -354,14 +404,58 @@ async function action(name) {
 }
 async function retryCue(id) {
   try {
-    currentJob = await api(`/api/jobs/${currentJob.id}/cues/${id}/retry`, {
+    const longer = confirm(
+      "กด OK เพื่อสร้างแบบ longer (1.65) หรือ Cancel เพื่อสร้างแบบ normal ด้วย seed ใหม่",
+    );
+    const status = await api(`/api/jobs/${currentJob.id}/cues/${id}/retry`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ duration_mode: longer ? "longer" : "normal" }),
     });
+    currentJob = { ...currentJob, ...status };
+    await loadCuePage();
     renderJob();
     startPolling();
   } catch (e) {
     notice(e.message, true);
   }
+}
+
+async function loadCuePage() {
+  if (!currentJob) return;
+  const params = new URLSearchParams({ offset: cueOffset, limit: 100 });
+  if (cueQuery) params.set("q", cueQuery);
+  if (cueStatus) params.set("status", cueStatus);
+  const page = await api(`/api/jobs/${currentJob.id}/cues?${params}`);
+  currentJob.cues = page.items;
+  cueTotal = page.total;
+}
+
+async function loadGlossary() {
+  if (!currentJob) return;
+  const data = await api(`/api/jobs/${currentJob.id}/glossary`);
+  $("#glossary").value = data.rules
+    .map((rule) => `${rule.source}=${rule.spoken}`)
+    .join("\n");
+}
+
+async function saveGlossary() {
+  const rules = $("#glossary")
+    .value.split(/\r?\n/)
+    .filter((line) => line.trim())
+    .map((line) => {
+      const separator = line.indexOf("=");
+      if (separator < 1) throw new Error(`รูปแบบ glossary ไม่ถูกต้อง: ${line}`);
+      return {
+        source: line.slice(0, separator).trim(),
+        spoken: line.slice(separator + 1).trim(),
+      };
+    });
+  return api(`/api/jobs/${currentJob.id}/glossary`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rules }),
+  });
 }
 async function deleteJob(id) {
   if (!id) return;
@@ -429,6 +523,32 @@ $("#show-profile-form").onclick = () => toggleProfileForm(true);
 $("#cancel-profile").onclick = () => toggleProfileForm(false);
 $("#save-profile").onclick = saveProfile;
 $("#start").onclick = startJob;
+$("#save-glossary").onclick = () =>
+  saveGlossary()
+    .then(() => notice("บันทึก glossary แล้ว"))
+    .catch((e) => notice(e.message, true));
+$("#cue-prev").onclick = async () => {
+  cueOffset = Math.max(0, cueOffset - 100);
+  await loadCuePage();
+  renderJob();
+};
+$("#cue-next").onclick = async () => {
+  cueOffset += 100;
+  await loadCuePage();
+  renderJob();
+};
+$("#cue-search").onchange = async (event) => {
+  cueQuery = event.target.value.trim();
+  cueOffset = 0;
+  await loadCuePage();
+  renderJob();
+};
+$("#cue-filter").onchange = async (event) => {
+  cueStatus = event.target.value;
+  cueOffset = 0;
+  await loadCuePage();
+  renderJob();
+};
 $("#pause").onclick = () => action("pause");
 $("#resume").onclick = () => action("resume");
 $("#cancel").onclick = () => action("cancel");

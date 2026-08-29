@@ -1,11 +1,16 @@
 import math
 import struct
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 
 from app.core.config import SAMPLE_RATE
 from app.services.audio import (
     INLINE_FILTER_LIMIT,
     _filter_complex_args,
+    analyze_audio_tail,
     assemble,
+    choose_safer_candidate,
     fit_before_next_start,
     has_active_audio_tail,
     normalize_reference,
@@ -148,3 +153,50 @@ def test_detects_active_audio_at_generated_boundary(tmp_path):
     write_pcm_wav(quiet, tone(400) + bytes(int(SAMPLE_RATE * 0.2) * 2))
     assert has_active_audio_tail(active)
     assert not has_active_audio_tail(quiet)
+
+
+def test_adaptive_tail_metrics_distinguish_cutoff_and_silence(tmp_path):
+    cutoff = tmp_path / "cutoff.wav"
+    natural = tmp_path / "natural.wav"
+    write_pcm_wav(cutoff, tone(500))
+    write_pcm_wav(natural, tone(400) + bytes(int(SAMPLE_RATE * 0.1) * 2))
+    assert analyze_audio_tail(cutoff)["suspected_cutoff"] is True
+    assert analyze_audio_tail(natural)["suspected_cutoff"] is False
+
+
+def test_candidate_selection_prefers_cleaner_tail():
+    abrupt = {"metrics": {"suspected_cutoff": True, "trailing_silence_ms": 0, "tail_db": -10}}
+    clean = {"metrics": {"suspected_cutoff": False, "trailing_silence_ms": 50, "tail_db": -40}}
+    assert choose_safer_candidate(abrupt, clean) is clean
+
+
+def test_assemble_1305_cues_keeps_every_command_under_windows_limit(tmp_path, monkeypatch):
+    audio = tmp_path / "cue.wav"
+    write_pcm_wav(audio, tone(100))
+    cues = [
+        {
+            "position": position,
+            "status": "completed",
+            "audio_path": str(audio),
+            "start_ms": (position - 1) * 200,
+            "end_ms": position * 200,
+            "final_duration_ms": 100,
+        }
+        for position in range(1, 1306)
+    ]
+    commands = []
+
+    def fake_run(args, capture_output, text):
+        del capture_output, text
+        commands.append(args)
+        target = Path(args[-1])
+        if target.suffix == ".wav":
+            write_pcm_wav(target, tone(100))
+        else:
+            target.write_bytes(b"mp3")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr("app.services.audio.subprocess.run", fake_run)
+    assemble(tmp_path, cues)
+    assert len(commands) == 23  # 21 stems + final WAV + MP3
+    assert max(len(subprocess.list2cmdline(command)) for command in commands) < 20_000

@@ -128,6 +128,19 @@
               value="1.0"
           /></label>
         </div>
+        <label class="field"
+          ><span>Glossary การออกเสียง (กำหนดเองเท่านั้น)</span
+          ><textarea
+            id="glossary"
+            rows="3"
+            placeholder="i=ไอ&#10;C++=ซีพลัสพลัส"
+          ></textarea
+          ><small
+            >หนึ่ง mapping ต่อบรรทัด รูปแบบ source=คำที่ให้ออกเสียง
+            ระบบจะไม่แปลงภาษาอังกฤษเอง</small
+          ></label
+        >
+        <button id="save-glossary" class="button ghost">บันทึก glossary</button>
         <div class="actions">
           <button class="button ghost" data-go="1">ย้อนกลับ</button
           ><button id="start" class="button primary">เริ่มสร้างเสียง</button>
@@ -171,6 +184,25 @@
           </div>
           <audio id="cue-audio" controls preload="none"></audio>
         </div>
+        <div class="settings-grid two">
+          <label class="field"
+            ><span>ค้นหา cue</span
+            ><input
+              id="cue-search"
+              type="search"
+              placeholder="หมายเลขหรือข้อความ"
+          /></label>
+          <label class="field"
+            ><span>กรองสถานะ</span
+            ><select id="cue-filter">
+              <option value="">ทั้งหมด</option>
+              <option value="pending">รอ</option>
+              <option value="processing">กำลังสร้าง</option>
+              <option value="completed">สำเร็จ</option>
+              <option value="failed">ผิดพลาด</option>
+            </select></label
+          >
+        </div>
         <div class="cue-wrap">
           <table>
             <thead>
@@ -183,6 +215,11 @@
             </thead>
             <tbody id="cue-table"></tbody>
           </table>
+        </div>
+        <div class="actions center">
+          <button id="cue-prev" class="button ghost">ก่อนหน้า</button
+          ><span id="cue-page-label">0 / 0</span
+          ><button id="cue-next" class="button ghost">ถัดไป</button>
         </div>
       </section>
 
