@@ -355,8 +355,23 @@ def assemble(
             for cue in cues
         ),
     )
+    # Give the master a finite silent input so a subtitle end time is always
+    # represented, without relying on ``apad`` (which can stay open forever
+    # with some FFmpeg filter graphs).  The final -t below still caps output
+    # to the latest actual/subtitle end when speech runs longer.
+    silence_input = len(stems)
+    args.extend(
+        [
+            "-f",
+            "lavfi",
+            "-t",
+            f"{final_end_ms / 1000:.3f}",
+            "-i",
+            f"anullsrc=r={SAMPLE_RATE}:cl=mono",
+        ]
+    )
     filters.append(
-        f"{labels}amix=inputs={len(stems)}:duration=longest:normalize=0,"
+        f"{labels}[{silence_input}:a]amix=inputs={len(stems) + 1}:duration=longest:normalize=0,"
         f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE}[out]"
     )
     filter_args = _filter_complex_args(";\n".join(filters), stem_dir / "final-filter.txt")

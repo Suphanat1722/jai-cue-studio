@@ -80,6 +80,23 @@ def test_assemble_timeline_and_mp3(tmp_path):
     assert [item["actual_start_ms"] for item in timeline] == [0, 1000]
 
 
+def test_assemble_pads_master_to_last_subtitle_end(tmp_path):
+    audio = tmp_path / "short.wav"
+    write_pcm_wav(audio, tone(300))
+    cues = [
+        {
+            "position": 1,
+            "status": "completed",
+            "audio_path": str(audio),
+            "start_ms": 0,
+            "end_ms": 2000,
+            "final_duration_ms": 300,
+        }
+    ]
+    _, _, duration, _ = assemble(tmp_path, cues)
+    assert 1990 <= duration <= 2010
+
+
 def test_timeline_uses_gap_then_caps_delay_and_allows_remaining_overlap(tmp_path):
     audio = tmp_path / "voice.wav"
     write_pcm_wav(audio, tone(500))
