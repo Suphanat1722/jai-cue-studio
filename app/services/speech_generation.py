@@ -1,10 +1,59 @@
 from __future__ import annotations
 
 import random
+import re
 from pathlib import Path
 from typing import Any
 
 GENERATION_END_MARGIN_SECONDS = 0.25
+LATIN_LETTER_PRONUNCIATIONS = {
+    "a": "เอ",
+    "b": "บี",
+    "c": "ซี",
+    "d": "ดี",
+    "e": "อี",
+    "f": "เอฟ",
+    "g": "จี",
+    "h": "เอช",
+    "i": "ไอ",
+    "j": "เจ",
+    "k": "เค",
+    "l": "แอล",
+    "m": "เอ็ม",
+    "n": "เอ็น",
+    "o": "โอ",
+    "p": "พี",
+    "q": "คิว",
+    "r": "อาร์",
+    "s": "เอส",
+    "t": "ที",
+    "u": "ยู",
+    "v": "วี",
+    "w": "ดับเบิลยู",
+    "x": "เอ็กซ์",
+    "y": "วาย",
+    "z": "แซด",
+}
+STANDALONE_LATIN_LETTER = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z])(?![A-Za-z0-9_])")
+CSHARP_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C#(?![A-Za-z0-9_])", re.IGNORECASE)
+CPP_TOKEN = re.compile(r"(?<![A-Za-z0-9_])C\+\+(?![A-Za-z0-9_])", re.IGNORECASE)
+LETTER_INCREMENT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z])(\+\+|--)(?![A-Za-z0-9_])")
+
+
+def prepare_text_for_thai_tts(text: str) -> str:
+    """Make short programming tokens explicit without changing the stored subtitle text."""
+    prepared = CSHARP_TOKEN.sub("ซีชาร์ป", text)
+    prepared = CPP_TOKEN.sub("ซีพลัสพลัส", prepared)
+    prepared = LETTER_INCREMENT_TOKEN.sub(
+        lambda match: (
+            f"{LATIN_LETTER_PRONUNCIATIONS[match.group(1).lower()]}"
+            f"{'พลัสพลัส' if match.group(2) == '++' else 'ลบลบ'}"
+        ),
+        prepared,
+    )
+    return STANDALONE_LATIN_LETTER.sub(
+        lambda match: LATIN_LETTER_PRONUNCIATIONS[match.group(1).lower()], prepared
+    )
 
 
 def count_spoken_characters(text: str) -> int:
@@ -77,10 +126,11 @@ def generate_speech(
     try:
         reference_info = sf.info(inference_reference)
         reference_duration_seconds = reference_info.frames / reference_info.samplerate
+        inference_text = prepare_text_for_thai_tts(text)
         total_duration_seconds = estimate_total_duration_seconds(
             reference_duration_seconds,
             inference_reference_text,
-            text,
+            inference_text,
             speech_speed,
             duration_multiplier,
         )
@@ -92,7 +142,7 @@ def generate_speech(
         waveform, _, _ = infer_process(
             inference_reference,
             inference_reference_text,
-            text,
+            inference_text,
             pipeline.model.ema_model,
             pipeline.model.vocoder,
             pipeline.model.mel_spec_type,
