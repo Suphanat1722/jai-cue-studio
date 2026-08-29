@@ -146,6 +146,10 @@ def init_db(run_legacy_migration: bool = True) -> None:
             "UPDATE jobs SET status='queued',wait_reason='กู้คืนงานหลังเปิดโปรแกรมใหม่',next_attempt_at=NULL "
             "WHERE engine='jaitts' AND status IN ('running','retrying','waiting_model')"
         )
+        conn.execute(
+            "UPDATE cues SET status='pending',error='กู้คืน cue ที่หยุดระหว่างสร้างเสียง' "
+            "WHERE status='processing'"
+        )
     _run_alembic()
     if run_legacy_migration:
         migrate_gemini_jobs()
@@ -539,6 +543,16 @@ def reset_failed_cues(job_id: str) -> None:
         conn.execute(
             "UPDATE cues SET status='pending',error=NULL WHERE job_id=? AND status='failed'", (job_id,)
         )
+
+
+def recover_processing_cues(job_id: str) -> int:
+    """Return interrupted cues to the queue without touching completed audio."""
+    with connect() as conn:
+        return conn.execute(
+            "UPDATE cues SET status='pending',error='กู้คืน cue ที่หยุดระหว่างสร้างเสียง' "
+            "WHERE job_id=? AND status='processing'",
+            (job_id,),
+        ).rowcount
 
 
 def create_voice_profile(

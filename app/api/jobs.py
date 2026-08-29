@@ -123,6 +123,7 @@ def resume_job(job_id: str) -> dict:
     job = require_job(job_id)
     if job["status"] not in {"paused", "failed"}:
         raise HTTPException(409, "งานนี้ทำต่อไม่ได้")
+    database.recover_processing_cues(job_id)
     if job["status"] == "failed":
         database.reset_failed_cues(job_id)
     settings = database.get_settings()

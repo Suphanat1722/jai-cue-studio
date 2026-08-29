@@ -17,7 +17,6 @@ from ..core.config import (
 )
 from ..repositories import database as db
 from .audio import (
-    AudioError,
     assemble,
     fit_before_next_start,
     has_active_audio_tail,
@@ -208,7 +207,7 @@ class JobWorker:
             current = db.get_job(job_id, include_cues=False)
             if current and current["status"] == "running":
                 db.update_job(job_id, status="queued", wait_reason=None, next_attempt_at=None)
-        except (RuntimeError, TimeoutError, AudioError, OSError, ValueError) as exc:
+        except Exception as exc:
             message = str(exc)
             if attempts < 3 and "out of memory" not in message.lower():
                 next_at = datetime.now(UTC) + timedelta(seconds=10 * attempts)
