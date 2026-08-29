@@ -58,4 +58,4 @@ jobs:
       - name: Test
         env:
           JAI_TTS_DISABLE_MODEL_PROCESS: "1"
-        run: python -m pytest --cov=app --cov-report=term-missing
+        run: python -m pytest -vv --timeout=120 --cov=app --cov-report=term-missing
