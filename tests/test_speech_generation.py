@@ -10,6 +10,7 @@ from app.services.speech_generation import (
     GENERATION_END_MARGIN_SECONDS,
     apply_glossary,
     count_spoken_characters,
+    estimate_total_duration_seconds,
     generate_speech,
 )
 
@@ -44,6 +45,7 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
     inference_module.convert_to_wav = lambda source, target: None
     inference_module.remove_silence_edges = lambda audio: audio
     utils_module = types.ModuleType("flowtts.infer.utils_infer")
+    utils_module.chunk_text = lambda text, max_chars: [text]
     utils_module.infer_process = infer_process
     utils_module.preprocess_ref_audio_text = preprocess_ref_audio_text
     f5_tts = types.ModuleType("f5_tts")
@@ -109,6 +111,67 @@ def test_generation_uses_the_reference_duration_after_flowtts_preprocessing(monk
     assert captured["seed"] == 123
     assert output.is_file()
     assert not processed_reference.exists()
+
+
+def test_generation_assigns_duration_per_batch_instead_of_reusing_whole_duration(monkeypatch, tmp_path):
+    calls = []
+    exported = {}
+
+    def infer_process(_ref_file, _ref_text, gen_text, *_args, **kwargs):
+        calls.append((gen_text, kwargs["fix_duration"], kwargs["cross_fade_duration"]))
+        return np.ones(24_000, dtype=np.float32), 24_000, None
+
+    utils_module = types.ModuleType("flowtts.infer.utils_infer")
+    utils_module.chunk_text = lambda _text, max_chars: ["ช่วงแรก", "ช่วงที่สอง"]
+    utils_module.infer_process = infer_process
+    f5_utils = types.ModuleType("f5_tts.model.utils")
+    f5_utils.seed_everything = lambda _seed: None
+    monkeypatch.setitem(sys.modules, "flowtts.infer.utils_infer", utils_module)
+    monkeypatch.setitem(sys.modules, "f5_tts.model.utils", f5_utils)
+
+    class FakeModel:
+        ema_model = object()
+        vocoder = object()
+        mel_spec_type = "vocos"
+        device = "cpu"
+
+        @staticmethod
+        def export_wav(waveform, path):
+            exported.update(waveform=waveform, path=path)
+
+    pipeline = SimpleNamespace(
+        audio_config=SimpleNamespace(
+            target_rms=0.1,
+            cross_fade_duration=0.15,
+            nfe_step=32,
+            cfg_strength=2.5,
+        ),
+        model_config=SimpleNamespace(seed=123),
+        model=FakeModel(),
+    )
+    prepared = SimpleNamespace(audio_path="prepared.wav", text="ข้อความอ้างอิงยาว", duration_seconds=5.0)
+    generate_speech(
+        pipeline,
+        text="ข้อความยาวที่ต้องแบ่งสองช่วง",
+        reference_audio="reference.wav",
+        reference_text="ข้อความอ้างอิงยาว",
+        output_file=str(tmp_path / "output.wav"),
+        speech_speed=1.0,
+        duration_multiplier=1.1,
+        prepared_reference=prepared,
+    )
+
+    assert [call[0] for call in calls] == ["ช่วงแรก", "ช่วงที่สอง"]
+    assert all(call[2] == 0 for call in calls)
+    whole_duration = estimate_total_duration_seconds(
+        prepared.duration_seconds,
+        prepared.text,
+        "ข้อความยาวที่ต้องแบ่งสองช่วง",
+        1.0,
+        1.1,
+    )
+    assert all(call[1] < whole_duration for call in calls)
+    assert len(exported["waveform"]) == 44_400
 
 
 def test_glossary_changes_only_explicit_terms():

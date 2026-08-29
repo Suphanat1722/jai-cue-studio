@@ -11,6 +11,7 @@ from ..core.config import (
     JOBS_DIR,
     MANUAL_LONG_DURATION_MULTIPLIER,
     MODEL_NAME,
+    PIPELINE_REVISION,
     ffmpeg_path,
     resolve_data_path,
 )
@@ -156,6 +157,7 @@ def start_job(job_id: str, request: StartRequest) -> dict:
         nfe_step=request.nfe_step,
         inference_speed=request.speed,
         max_start_delay_ms=settings["max_start_delay_ms"],
+        pipeline_revision=PIPELINE_REVISION,
         status="queued",
         active_output_revision=None,
         error=None,
@@ -198,6 +200,7 @@ def resume_job(job_id: str) -> dict:
     database.update_job(
         job_id,
         max_start_delay_ms=settings["max_start_delay_ms"],
+        pipeline_revision=PIPELINE_REVISION,
         status="queued",
         control_requested=None,
         error=None,

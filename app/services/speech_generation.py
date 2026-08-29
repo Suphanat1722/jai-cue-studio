@@ -87,6 +87,38 @@ def estimate_total_duration_seconds(
     return reference_duration_seconds + generated_duration_seconds
 
 
+def split_text_for_inference(reference: PreparedReference, text: str) -> list[str]:
+    """Match FlowTTS batching before inference so every batch gets its own duration."""
+    from flowtts.infer.utils_infer import chunk_text
+
+    available_seconds = 22 - reference.duration_seconds
+    if available_seconds <= 0:
+        raise ValueError("reference audio ยาวเกินไปสำหรับการสร้างเสียง กรุณาใช้เสียงอ้างอิงไม่เกิน 22 วินาที")
+    reference_bytes_per_second = len(reference.text.encode("utf-8")) / reference.duration_seconds
+    max_batch_bytes = max(1, int(reference_bytes_per_second * available_seconds))
+    batches = chunk_text(text, max_chars=max_batch_bytes)
+    if not batches:
+        raise ValueError("ไม่มีข้อความสำหรับสร้างเสียง")
+    return batches
+
+
+def crossfade_waveforms(waveforms: list[Any], sample_rate: int, duration_seconds: float) -> Any:
+    """Join generated-only batches with the same linear crossfade used by FlowTTS."""
+    import numpy as np
+
+    combined = waveforms[0]
+    for waveform in waveforms[1:]:
+        crossfade_samples = min(int(duration_seconds * sample_rate), len(combined), len(waveform))
+        if crossfade_samples <= 0:
+            combined = np.concatenate((combined, waveform))
+            continue
+        fade_out = np.linspace(1, 0, crossfade_samples)
+        fade_in = np.linspace(0, 1, crossfade_samples)
+        overlap = combined[-crossfade_samples:] * fade_out + waveform[:crossfade_samples] * fade_in
+        combined = np.concatenate((combined[:-crossfade_samples], overlap, waveform[crossfade_samples:]))
+    return combined
+
+
 def generate_speech(
     pipeline: Any,
     *,
@@ -104,37 +136,52 @@ def generate_speech(
 
     prepared = prepared_reference or prepare_reference(pipeline, reference_audio, reference_text)
     try:
-        total_duration_seconds = estimate_total_duration_seconds(
-            prepared.duration_seconds,
-            prepared.text,
-            text,
-            speech_speed,
-            duration_multiplier,
-        )
+        text_batches = split_text_for_inference(prepared, text)
         seed = int(pipeline.model_config.seed)
         if seed == -1:
             seed = random.randrange(4294967295)
         seed_everything(seed)
         pipeline.model.seed = seed
-        waveform, _, _ = infer_process(
-            prepared.audio_path,
-            prepared.text,
-            text,
-            pipeline.model.ema_model,
-            pipeline.model.vocoder,
-            pipeline.model.mel_spec_type,
-            target_rms=pipeline.audio_config.target_rms,
-            cross_fade_duration=pipeline.audio_config.cross_fade_duration,
-            nfe_step=pipeline.audio_config.nfe_step,
-            cfg_strength=pipeline.audio_config.cfg_strength,
-            sway_sampling_coef=0.0,
-            speed=speech_speed,
-            fix_duration=total_duration_seconds,
-            device=pipeline.model.device,
-        )
-        if waveform is None:
-            raise RuntimeError("JaiTTS ไม่คืนข้อมูลเสียง")
-        pipeline.model.export_wav(waveform, output_file)
+        crossfade_seconds = float(pipeline.audio_config.cross_fade_duration)
+        shared_end_padding = (
+            GENERATION_END_MARGIN_SECONDS / speech_speed + crossfade_seconds * (len(text_batches) - 1)
+        ) / len(text_batches)
+        waveforms: list[Any] = []
+        sample_rate: int | None = None
+        for batch in text_batches:
+            batch_total_seconds = estimate_total_duration_seconds(
+                prepared.duration_seconds,
+                prepared.text,
+                batch,
+                speech_speed,
+                duration_multiplier,
+            )
+            batch_total_seconds -= GENERATION_END_MARGIN_SECONDS / speech_speed
+            batch_total_seconds += shared_end_padding
+            waveform, batch_sample_rate, _ = infer_process(
+                prepared.audio_path,
+                prepared.text,
+                batch,
+                pipeline.model.ema_model,
+                pipeline.model.vocoder,
+                pipeline.model.mel_spec_type,
+                target_rms=pipeline.audio_config.target_rms,
+                cross_fade_duration=0,
+                nfe_step=pipeline.audio_config.nfe_step,
+                cfg_strength=pipeline.audio_config.cfg_strength,
+                sway_sampling_coef=0.0,
+                speed=speech_speed,
+                fix_duration=batch_total_seconds,
+                device=pipeline.model.device,
+            )
+            if waveform is None:
+                raise RuntimeError("JaiTTS ไม่คืนข้อมูลเสียง")
+            if sample_rate is not None and sample_rate != batch_sample_rate:
+                raise RuntimeError("JaiTTS คืน sample rate ของแต่ละ batch ไม่ตรงกัน")
+            sample_rate = int(batch_sample_rate)
+            waveforms.append(waveform)
+        combined = crossfade_waveforms(waveforms, sample_rate or 24_000, crossfade_seconds)
+        pipeline.model.export_wav(combined, output_file)
     finally:
         if prepared_reference is None:
             generated_reference = Path(prepared.audio_path)

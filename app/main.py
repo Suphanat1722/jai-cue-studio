@@ -12,7 +12,7 @@ from .repositories import database
 from .services.inference import inference_service
 from .services.worker import worker
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.7.1"
 
 
 @asynccontextmanager
