@@ -15,7 +15,7 @@ dependencies = [
   "charset-normalizer==3.4.3",
   "fastapi==0.116.1",
   "pydub==0.25.1",
-  "python-multipart==0.0.20",
+  "python-multipart==0.0.32",
   "soundfile==0.13.1",
   "uvicorn==0.35.0",
 ]
