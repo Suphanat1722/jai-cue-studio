@@ -60,6 +60,8 @@ def test_adaptive_generation_uses_at_most_two_passes_and_then_cache(isolated_db,
     assert [call["duration_multiplier"] for call in inference.calls] == [1.1, 1.35]
     assert cue["generation_passes"] == 2
     assert cue["tail_metrics"]["suspected_cutoff"] is False
+    assert len(cue["tail_metrics"]["pass_timings_ms"]) == 2
+    assert all(value >= 0 for value in cue["tail_metrics"]["pass_timings_ms"])
 
     db.update_cue(cue["id"], status="pending", audio_path=None)
     db.update_job("adaptive-job", status="running")

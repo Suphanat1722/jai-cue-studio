@@ -8,6 +8,9 @@
 
 - Alembic hardening revision, portable relative paths, cue quality/timing metadata, cache cleanup และ glossary ต่อโปรเจกต์
 - Compact status API, cue pagination/search/filter, output revision และ Host/Origin/path validation
+- หน้าเว็บอัปเดตเฉพาะสถานะระหว่าง poll, เพิ่มตัวกรอง cue ที่มีคำเตือน และจำกัด cache ตามอายุ/ขนาด
+- บันทึกเวลาแยกต่อ inference pass และป้องกัน output revision traversal กับ glossary replacement พิเศษ
+- เพิ่ม typed response schema ให้ status, cue pagination, glossary และ local settings ใน OpenAPI
 - Test coverage ขั้นต่ำ 85% พร้อม lifecycle, adaptive retry, migration และ security tests
 
 ### Changed

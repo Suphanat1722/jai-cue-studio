@@ -1,4 +1,41 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class CueResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: int
+    position: int
+    source_index: str
+    start_ms: int
+    end_ms: int
+    text: str
+    status: str
+    warnings: list[str] = Field(default_factory=list)
+    inference_text: str | None = None
+
+
+class CuePageResponse(BaseModel):
+    items: list[CueResponse]
+    offset: int
+    limit: int
+    total: int
+
+
+class JobStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    filename: str
+    status: str
+    total_cues: int
+    completed_cues: int
+    counts: dict[str, int]
+
+
+class GlossaryResponse(BaseModel):
+    rules: list["GlossaryRule"]
+    revision: int
 
 
 class StartRequest(BaseModel):

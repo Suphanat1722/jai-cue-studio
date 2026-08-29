@@ -15,7 +15,8 @@ def apply_glossary(text: str, glossary: list[dict[str, str]]) -> str:
     for rule in sorted(glossary, key=lambda item: len(item["source"]), reverse=True):
         source, spoken = rule["source"], rule["spoken"]
         if source.isalnum():
-            result = re.sub(rf"(?<!\w){re.escape(source)}(?!\w)", spoken, result)
+            literal_replacement = spoken.replace("\\", r"\\")
+            result = re.sub(rf"(?<!\w){re.escape(source)}(?!\w)", literal_replacement, result)
         else:
             result = result.replace(source, spoken)
     return result

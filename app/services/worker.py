@@ -190,8 +190,10 @@ class JobWorker:
                 selected_multiplier = float(quality.get("duration_multiplier", selected_multiplier))
             else:
                 candidates: list[dict] = []
+                pass_timings_ms: list[int] = []
                 for pass_index, multiplier in enumerate(multipliers, 1):
                     candidate_path = raw_path.with_name(f"{raw_path.stem}-pass{pass_index}.wav")
+                    pass_started = time.monotonic()
                     self.inference.generate(
                         text=inference_text,
                         reference_audio=str(resolve_data_path(profile["audio_path"])),
@@ -202,6 +204,7 @@ class JobWorker:
                         seed=effective_seed,
                         duration_multiplier=multiplier,
                     )
+                    pass_timings_ms.append(round((time.monotonic() - pass_started) * 1000))
                     metrics = analyze_audio_tail(candidate_path)
                     candidates.append({"path": candidate_path, "metrics": metrics, "multiplier": multiplier})
                     passes = pass_index
@@ -217,6 +220,7 @@ class JobWorker:
                     **selected["metrics"],
                     "generation_passes": passes,
                     "duration_multiplier": selected_multiplier,
+                    "pass_timings_ms": pass_timings_ms,
                 }
                 shutil.copy2(selected["path"], raw_path)
                 for candidate in candidates:

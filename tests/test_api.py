@@ -213,6 +213,10 @@ def test_glossary_and_cue_pagination(isolated_db):
         assert saved.status_code == 200
         page = client.get(f"/api/jobs/{job['id']}/cues?limit=1&offset=1").json()
         assert page["total"] == 2 and len(page["items"]) == 1
+        first_cue = db.get_job(job["id"])["cues"][0]
+        db.update_cue(first_cue["id"], warnings_json='["ตรวจเสียง"]')
+        warnings = client.get(f"/api/jobs/{job['id']}/cues?warning=true").json()
+        assert warnings["total"] == 1 and warnings["items"][0]["source_index"] == "1"
         duplicate = client.put(
             f"/api/jobs/{job['id']}/glossary",
             json={"rules": [{"source": "i", "spoken": "ไอ"}, {"source": "i", "spoken": "อี"}]},

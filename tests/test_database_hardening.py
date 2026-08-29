@@ -45,6 +45,28 @@ def test_cache_roundtrip_and_corruption_cleanup(isolated_db, tmp_path, monkeypat
     assert db.cache_get("missing") is None and not orphan.exists()
 
 
+def test_cache_cleanup_evicts_old_revision_age_and_size(isolated_db, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir(exist_ok=True)
+    monkeypatch.setattr(db, "CACHE_DIR", cache)
+    paths = []
+    for key in ("obsolete", "expired", "oldest", "newest"):
+        path = cache / f"{key}.wav"
+        path.write_bytes(key.encode() * 4)
+        db.cache_put(key, str(path), 10)
+        paths.append(path)
+    with db.connect() as conn:
+        conn.execute("UPDATE audio_cache SET format_revision='old' WHERE cache_key='obsolete'")
+        conn.execute(
+            "UPDATE audio_cache SET last_accessed_at='2000-01-01T00:00:00+00:00' "
+            "WHERE cache_key IN ('expired','oldest')"
+        )
+    result = db.cleanup_cache_index(max_age_days=99999, max_bytes=paths[-1].stat().st_size)
+    assert result["removed_rows"] == 3
+    assert db.cache_get("newest") is not None
+    assert all(not path.exists() for path in paths[:-1])
+
+
 def test_repository_filters_settings_and_profile_usage(isolated_db, tmp_path):
     create_sample_job(tmp_path)
     db.update_job("database-job", voice_profile_id="profile")
@@ -53,6 +75,8 @@ def test_repository_filters_settings_and_profile_usage(isolated_db, tmp_path):
     )
     rows, total = db.list_cues("database-job", limit=10, status="pending", query="beta")
     assert total == 1 and rows[0]["text"] == "beta"
+    warning_rows, warning_total = db.list_cues("database-job", warning=True)
+    assert warning_total == 0 and warning_rows == []
     job = db.get_job("database-job", include_cues=False)
     assert job["completed_cues"] == 1 and job["eta_seconds"] == 2
     assert db.list_jobs()[0]["warnings"] == ["job warning"]

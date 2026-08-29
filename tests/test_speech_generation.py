@@ -116,3 +116,4 @@ def test_glossary_changes_only_explicit_terms():
     assert apply_glossary("สั้น ๆ เช่น i และ C++", rules) == "สั้น ๆ เช่น ไอ และ ซีพลัสพลัส"
     assert apply_glossary("Initializer item_1", rules) == "Initializer item_1"
     assert apply_glossary("i ไม่ถูกเดา", []) == "i ไม่ถูกเดา"
+    assert apply_glossary("path", [{"source": "path", "spoken": r"C:\voice\1"}]) == r"C:\voice\1"

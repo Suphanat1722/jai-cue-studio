@@ -266,7 +266,7 @@ async function startJob() {
     notice(e.message, true);
   }
 }
-function renderJob() {
+function renderJob(renderCues = true) {
   const j = currentJob,
     total = j.total_cues || 0,
     done = j.completed_cues || 0,
@@ -310,6 +310,7 @@ function renderJob() {
       "waiting_model",
     ].includes(j.status),
   );
+  if (!renderCues) return;
   $("#cue-table").innerHTML = (j.cues || [])
     .map(
       (c) =>
@@ -355,12 +356,15 @@ async function refreshJob() {
     const previousCue = currentJob.current_cue_id;
     const status = await api(`/api/jobs/${currentJob.id}/status`);
     currentJob = { ...currentJob, ...status };
+    let cuePageChanged = false;
     if (
       previousDone !== currentJob.completed_cues ||
       previousCue !== currentJob.current_cue_id
-    )
+    ) {
       await loadCuePage();
-    renderJob();
+      cuePageChanged = true;
+    }
+    renderJob(cuePageChanged);
     if (["completed", "completed_with_warnings"].includes(currentJob.status)) {
       clearInterval(pollTimer);
       showOutput();
@@ -425,7 +429,8 @@ async function loadCuePage() {
   if (!currentJob) return;
   const params = new URLSearchParams({ offset: cueOffset, limit: 100 });
   if (cueQuery) params.set("q", cueQuery);
-  if (cueStatus) params.set("status", cueStatus);
+  if (cueStatus === "warning") params.set("warning", "true");
+  else if (cueStatus) params.set("status", cueStatus);
   const page = await api(`/api/jobs/${currentJob.id}/cues?${params}`);
   currentJob.cues = page.items;
   cueTotal = page.total;

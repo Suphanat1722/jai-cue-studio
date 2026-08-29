@@ -71,13 +71,15 @@ def test_output_requires_active_atomic_revision(isolated_db, monkeypatch, tmp_pa
     job_id, _ = make_job(tmp_path)
     with TestClient(app) as client:
         assert client.get(f"/api/jobs/{job_id}/outputs/wav").status_code == 404
-        revision = "revision-one"
+        revision = "a" * 32
         output = jobs / job_id / "outputs" / revision
         output.mkdir(parents=True)
         (output / "output.wav").write_bytes(b"RIFF-test")
         db.update_job(job_id, status="completed", active_output_revision=revision)
         assert client.get(f"/api/jobs/{job_id}/outputs/wav").content == b"RIFF-test"
         assert client.get(f"/api/jobs/{job_id}/outputs/exe").status_code == 404
+        db.update_job(job_id, active_output_revision="../escape")
+        assert client.get(f"/api/jobs/{job_id}/outputs/wav").status_code == 400
 
 
 def test_security_rejects_external_origin_and_host(isolated_db):

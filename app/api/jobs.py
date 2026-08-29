@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -19,7 +20,14 @@ from ..services.speech_generation import apply_glossary
 from ..services.srt import SrtValidationError, parse_srt
 from ..services.worker import worker
 from .dependencies import require_job, require_profile
-from .schemas import GlossaryRequest, RetryCueRequest, StartRequest
+from .schemas import (
+    CuePageResponse,
+    GlossaryRequest,
+    GlossaryResponse,
+    JobStatusResponse,
+    RetryCueRequest,
+    StartRequest,
+)
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 MAX_SRT_BYTES = 10 * 1024 * 1024
@@ -55,17 +63,26 @@ def job_detail(job_id: str) -> dict:
     return result
 
 
-@router.get("/{job_id}/status")
+@router.get("/{job_id}/status", response_model=JobStatusResponse)
 def job_status(job_id: str) -> dict:
     return require_job(job_id, include_cues=False)
 
 
-@router.get("/{job_id}/cues")
-def job_cues(job_id: str, offset: int = 0, limit: int = 100, status: str | None = None, q: str = "") -> dict:
+@router.get("/{job_id}/cues", response_model=CuePageResponse)
+def job_cues(
+    job_id: str,
+    offset: int = 0,
+    limit: int = 100,
+    status: str | None = None,
+    q: str = "",
+    warning: bool = False,
+) -> dict:
     job = require_job(job_id, include_cues=False)
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "offset/limit ไม่ถูกต้อง")
-    cues, total = database.list_cues(job_id, offset=offset, limit=limit, status=status, query=q)
+    cues, total = database.list_cues(
+        job_id, offset=offset, limit=limit, status=status, query=q, warning=warning
+    )
     for cue in cues:
         if cue["status"] != "completed":
             cue["inference_text"] = apply_glossary(cue["text"], job.get("glossary", []))
@@ -111,7 +128,7 @@ def delete_job(job_id: str) -> Response:
     return Response(status_code=204)
 
 
-@router.post("/{job_id}/start")
+@router.post("/{job_id}/start", response_model=JobStatusResponse)
 def start_job(job_id: str, request: StartRequest) -> dict:
     job = require_job(job_id)
     require_profile(request.voice_profile_id)
@@ -149,7 +166,7 @@ def start_job(job_id: str, request: StartRequest) -> dict:
     return require_job(job_id, include_cues=False)
 
 
-@router.post("/{job_id}/pause")
+@router.post("/{job_id}/pause", response_model=JobStatusResponse)
 def pause_job(job_id: str) -> dict:
     job = require_job(job_id)
     if job["status"] not in {"queued", "running", "retrying", "waiting_model"}:
@@ -169,7 +186,7 @@ def pause_job(job_id: str) -> dict:
     return require_job(job_id, include_cues=False)
 
 
-@router.post("/{job_id}/resume")
+@router.post("/{job_id}/resume", response_model=JobStatusResponse)
 def resume_job(job_id: str) -> dict:
     job = require_job(job_id)
     if job["status"] not in {"paused", "failed"}:
@@ -191,7 +208,7 @@ def resume_job(job_id: str) -> dict:
     return require_job(job_id, include_cues=False)
 
 
-@router.post("/{job_id}/cancel")
+@router.post("/{job_id}/cancel", response_model=JobStatusResponse)
 def cancel_job(job_id: str) -> dict:
     job = require_job(job_id)
     if job["status"] in {"completed", "completed_with_warnings", "cancelled"}:
@@ -209,7 +226,7 @@ def cancel_job(job_id: str) -> dict:
     return require_job(job_id, include_cues=False)
 
 
-@router.post("/{job_id}/cues/{cue_id}/retry")
+@router.post("/{job_id}/cues/{cue_id}/retry", response_model=JobStatusResponse)
 def retry_cue(job_id: str, cue_id: int, request: RetryCueRequest = RetryCueRequest()) -> dict:
     job = require_job(job_id)
     cue = next((cue for cue in job["cues"] if cue["id"] == cue_id), None)
@@ -278,20 +295,24 @@ def output(job_id: str, format_name: str) -> FileResponse:
         raise HTTPException(404, "รูปแบบไฟล์ไม่ถูกต้อง")
     if job["status"] not in {"completed", "completed_with_warnings"} or not job.get("active_output_revision"):
         raise HTTPException(404, "ยังไม่มี output revision ที่สำเร็จ")
-    path = JOBS_DIR / job_id / "outputs" / job["active_output_revision"] / allowed[format_name]
+    outputs_root = (JOBS_DIR / job_id / "outputs").resolve()
+    revision = str(job["active_output_revision"])
+    path = (outputs_root / revision / allowed[format_name]).resolve()
+    if not re.fullmatch(r"[0-9a-f]{32}", revision) or not path.is_relative_to(outputs_root):
+        raise HTTPException(400, "เส้นทาง output revision ไม่ถูกต้อง")
     if not path.is_file():
         raise HTTPException(404, "ไฟล์ผลลัพธ์ยังไม่พร้อม")
     stem = "".join(char if char.isalnum() or char in "._-" else "_" for char in Path(job["filename"]).stem)
     return FileResponse(path, filename=f"{stem or 'speech'}.{format_name}")
 
 
-@router.get("/{job_id}/glossary")
+@router.get("/{job_id}/glossary", response_model=GlossaryResponse)
 def get_glossary(job_id: str) -> dict:
     job = require_job(job_id, include_cues=False)
     return {"rules": job.get("glossary", []), "revision": job.get("glossary_revision", 0)}
 
 
-@router.put("/{job_id}/glossary")
+@router.put("/{job_id}/glossary", response_model=GlossaryResponse)
 def put_glossary(job_id: str, request: GlossaryRequest) -> dict:
     job = require_job(job_id, include_cues=False)
     if job["status"] in {

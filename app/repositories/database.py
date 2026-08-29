@@ -16,6 +16,8 @@ from alembic.config import Config
 from ..core.config import (
     CACHE_DIR,
     CACHE_FORMAT_REVISION,
+    CACHE_MAX_AGE_DAYS,
+    CACHE_MAX_BYTES,
     DB_PATH,
     IMPORTS_DIR,
     JOBS_DIR,
@@ -390,24 +392,52 @@ def migrate_paths_to_relative() -> None:
         )
 
 
-def cleanup_cache_index() -> dict:
-    """Remove broken index rows and safe orphan files; never touch referenced cue audio."""
+def cleanup_cache_index(*, max_age_days: int = CACHE_MAX_AGE_DAYS, max_bytes: int = CACHE_MAX_BYTES) -> dict:
+    """Evict invalid, obsolete, and oversized cache entries without touching job audio."""
+    now = datetime.now(UTC)
     with connect() as conn:
-        rows = conn.execute("SELECT cache_key,path FROM audio_cache").fetchall()
+        rows = conn.execute(
+            "SELECT cache_key,path,created_at,last_accessed_at,format_revision FROM audio_cache"
+        ).fetchall()
         removed_rows = 0
         indexed: set[Path] = set()
+        valid: list[tuple[datetime, sqlite3.Row, Path, int]] = []
         for row in rows:
             try:
                 path = resolve_data_path(row["path"])
             except ValueError:
                 path = Path("__invalid__")
-            if not path.is_file():
+            timestamp_text = row["last_accessed_at"] or row["created_at"]
+            try:
+                timestamp = datetime.fromisoformat(timestamp_text)
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=UTC)
+            except (TypeError, ValueError):
+                timestamp = datetime.min.replace(tzinfo=UTC)
+            obsolete = row["format_revision"] != CACHE_FORMAT_REVISION
+            expired = max_age_days >= 0 and (now - timestamp).days > max_age_days
+            if not path.is_file() or obsolete or expired:
                 conn.execute("DELETE FROM audio_cache WHERE cache_key=?", (row["cache_key"],))
+                if path.is_file() and path.resolve().is_relative_to(CACHE_DIR.resolve()):
+                    path.unlink(missing_ok=True)
                 removed_rows += 1
             else:
                 indexed.add(path.resolve())
+                valid.append((timestamp, row, path, path.stat().st_size))
+
+        total_bytes = sum(entry[3] for entry in valid)
+        if max_bytes >= 0 and total_bytes > max_bytes:
+            for _timestamp, row, path, size in sorted(valid, key=lambda entry: entry[0]):
+                if total_bytes <= max_bytes:
+                    break
+                conn.execute("DELETE FROM audio_cache WHERE cache_key=?", (row["cache_key"],))
+                indexed.discard(path.resolve())
+                if path.resolve().is_relative_to(CACHE_DIR.resolve()):
+                    path.unlink(missing_ok=True)
+                total_bytes -= size
+                removed_rows += 1
     removed_files = 0
-    for path in CACHE_DIR.glob("*.wav"):
+    for path in CACHE_DIR.rglob("*.wav"):
         if path.resolve() not in indexed:
             path.unlink(missing_ok=True)
             removed_files += 1
@@ -724,13 +754,21 @@ def cue_counts(job_id: str) -> dict[str, int]:
 
 
 def list_cues(
-    job_id: str, *, offset: int = 0, limit: int = 100, status: str | None = None, query: str = ""
+    job_id: str,
+    *,
+    offset: int = 0,
+    limit: int = 100,
+    status: str | None = None,
+    query: str = "",
+    warning: bool = False,
 ) -> tuple[list[dict], int]:
     clauses = ["job_id=?"]
     params: list[object] = [job_id]
     if status:
         clauses.append("status=?")
         params.append(status)
+    if warning:
+        clauses.append("warnings_json <> '[]'")
     if query:
         clauses.append("(text LIKE ? OR source_index LIKE ?)")
         term = f"%{query}%"
