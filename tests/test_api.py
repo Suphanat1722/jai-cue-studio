@@ -168,10 +168,7 @@ def test_updates_and_validates_maximum_start_delay(isolated_db):
 
 def test_resume_recovers_processing_cue_without_resetting_completed_audio(isolated_db, monkeypatch):
     monkeypatch.setattr("app.api.jobs.worker.wake", lambda: None)
-    cues = (
-        b"1\n00:00:00,000 --> 00:00:01,000\nDone\n\n"
-        b"2\n00:00:01,000 --> 00:00:02,000\nInterrupted"
-    )
+    cues = b"1\n00:00:00,000 --> 00:00:01,000\nDone\n\n2\n00:00:01,000 --> 00:00:02,000\nInterrupted"
     with TestClient(app) as client:
         job = client.post("/api/jobs", files={"file": ("resume.srt", cues)}).json()
         completed, interrupted = job["cues"]

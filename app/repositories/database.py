@@ -147,8 +147,7 @@ def init_db(run_legacy_migration: bool = True) -> None:
             "WHERE engine='jaitts' AND status IN ('running','retrying','waiting_model')"
         )
         conn.execute(
-            "UPDATE cues SET status='pending',error='กู้คืน cue ที่หยุดระหว่างสร้างเสียง' "
-            "WHERE status='processing'"
+            "UPDATE cues SET status='pending',error='กู้คืน cue ที่หยุดระหว่างสร้างเสียง' WHERE status='processing'"
         )
     _run_alembic()
     if run_legacy_migration:
