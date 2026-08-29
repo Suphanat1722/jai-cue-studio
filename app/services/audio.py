@@ -41,11 +41,10 @@ def normalize_reference(source: Path, target: Path) -> tuple[int, str, list[str]
     if not binary:
         raise AudioError("ไม่พบ FFmpeg ใน PATH")
     target.parent.mkdir(parents=True, exist_ok=True)
-    audio_filter = (
-        "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,"
-        "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse,"
-        "loudnorm=I=-20:TP=-2:LRA=7"
-    )
+    # Decode only in FFmpeg.  The previous reverse/silenceremove/loudnorm
+    # chain can remain alive indefinitely with some FFmpeg 6/7 builds.  Edge
+    # trimming and loudness normalization are deterministic and safer on the
+    # PCM samples below, while preserving pauses inside the reference.
     result = subprocess.run(
         [
             binary,
@@ -54,8 +53,9 @@ def normalize_reference(source: Path, target: Path) -> tuple[int, str, list[str]
             "error",
             "-i",
             str(source),
-            "-af",
-            audio_filter,
+            "-map",
+            "0:a:0",
+            "-vn",
             "-ar",
             str(SAMPLE_RATE),
             "-ac",
@@ -68,9 +68,46 @@ def normalize_reference(source: Path, target: Path) -> tuple[int, str, list[str]
         ],
         capture_output=True,
         text=True,
+        timeout=120,
     )
     if result.returncode:
         raise AudioError(result.stderr.strip() or "แปลงไฟล์เสียงอ้างอิงไม่สำเร็จ")
+    with wave.open(str(target), "rb") as source_wav:
+        if source_wav.getsampwidth() != 2 or source_wav.getnchannels() != 1:
+            raise AudioError("FFmpeg แปลงเสียงอ้างอิงเป็น PCM mono 16-bit ไม่สำเร็จ")
+        rate = source_wav.getframerate()
+        samples = array("h")
+        samples.frombytes(source_wav.readframes(source_wav.getnframes()))
+    if not samples:
+        target.unlink(missing_ok=True)
+        raise AudioError("ไฟล์เสียงอ้างอิงไม่มีข้อมูลเสียง")
+
+    threshold = int(32768 * (10 ** (-45 / 20)))
+    required_active = max(1, round(rate * 0.02))
+
+    # Measure activity in short windows instead of requiring every sample to
+    # be above the threshold (a voiced waveform naturally crosses zero).
+    active_blocks = []
+    for offset in range(0, len(samples), required_active):
+        block = samples[offset : offset + required_active]
+        rms = math.sqrt(sum(sample * sample for sample in block) / max(len(block), 1))
+        if rms > threshold:
+            active_blocks.append(offset)
+    if not active_blocks:
+        target.unlink(missing_ok=True)
+        raise AudioError("ไฟล์เสียงอ้างอิงเงียบทั้งหมด")
+    first_active = active_blocks[0]
+    last_active = min(len(samples), active_blocks[-1] + required_active)
+    trimmed = samples[first_active:last_active]
+
+    rms = math.sqrt(sum(sample * sample for sample in trimmed) / len(trimmed))
+    peak = max(abs(sample) for sample in trimmed)
+    gain = (32768 * (10 ** (-20 / 20))) / max(rms, 1.0)
+    peak_limit = (32768 * (10 ** (-2 / 20))) / max(peak, 1)
+    gain = min(gain, peak_limit)
+    normalized = array("h", (max(-32768, min(32767, round(sample * gain))) for sample in trimmed))
+    write_pcm_wav(target, normalized.tobytes())
+
     duration = wav_duration_ms(target)
     if duration < 3000 or duration > 30000:
         target.unlink(missing_ok=True)
