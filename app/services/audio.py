@@ -320,8 +320,7 @@ def assemble(
     )
     filters.append(
         f"{labels}amix=inputs={len(stems)}:duration=longest:normalize=0,"
-        f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE},"
-        f"apad=whole_dur={final_end_ms / 1000:.3f}[out]"
+        f"alimiter=limit=0.95:attack=5:release=50,aresample={SAMPLE_RATE}[out]"
     )
     filter_args = _filter_complex_args(";\n".join(filters), stem_dir / "final-filter.txt")
     args.extend(
@@ -329,6 +328,8 @@ def assemble(
             *filter_args,
             "-map",
             "[out]",
+            "-t",
+            f"{final_end_ms / 1000:.3f}",
             "-ac",
             "1",
             "-ar",
